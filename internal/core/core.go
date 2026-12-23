@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/common/platform"
@@ -131,38 +132,84 @@ func InitEnv(assetDir string) {
 	_ = os.Setenv(platform.AssetLocation, assetDir)
 }
 
-// Start launches the VPN instance with a complete config.
+// Start launches the VPN instance with a complete config. With an auto-select the inbounds (the
+// adapter, the proxy ports) come in when it has chosen its first server: see firstroute.go.
 func Start(configJSON []byte) error {
 	mu.Lock()
 	defer mu.Unlock()
 	if instance != nil {
 		return errors.New("xray is already running")
 	}
+	waitCut.Store(false)
+	lastStartWait = StartWait{}
 	fixed := withFixes(configJSON)
 	cfg, err := loadConfig(fixed)
 	if err != nil {
 		return err
 	}
+	parsed, _ := jsonx.ParseObject(fixed)
+	balancer := mainBalancer(parsed)
+	var held []*core.InboundHandlerConfig
+	if balancer != "" && firstRouteWait > 0 {
+		held, cfg.Inbound = cfg.Inbound, nil
+	}
+	if len(held) > 0 && bindsOwnSockets(parsed) {
+		// The checks go out before the adapter is there to bind their sockets (earlybind.go).
+		earlyBinding.Store(true)
+		defer earlyBinding.Store(false)
+	}
+	// Names are looked up on the service's own sockets from before the core runs, when Windows'
+	// resolver would not answer in time (ownlookups.go).
+	lookups := lookupChange{undo: func() {}, replaced: func() bool { return false }}
+	if startsWithOwnLookups(parsed, len(held) > 0) {
+		lookups = lookUpOnOwn()
+	}
+	// What a failed start leaves behind is taken away: the core, what the adapter registered, the
+	// change of the resolver (after the adapter, which puts back what it found, has stopped).
+	fail := func(inst *core.Instance, err error) error {
+		running.Store(nil)
+		_ = closeInstance(inst)
+		forgetDialerControllers()
+		lookups.undo()
+		return fmt.Errorf("start xray: %w", err)
+	}
 	createMu.Lock()
 	inst, err := core.New(cfg)
 	createMu.Unlock()
 	if err != nil {
+		lookups.undo()
 		return fmt.Errorf("create xray instance: %w", err)
 	}
-	if parsed, err := jsonx.ParseObject(fixed); err == nil {
+	if parsed != nil {
 		watchSilentServers(inst, parsed)
 	}
 	if err := inst.Start(); err != nil {
-		_ = closeInstance(inst)
-		forgetDialerControllers()
-		return fmt.Errorf("start xray: %w", err)
+		return fail(inst, err)
 	}
-	instance = inst
 	createMu.Lock()
 	running.Store(inst)
 	// A delay test may have created its instance after this one and taken over the process-wide state.
 	restoreRunningLocked(nil)
 	createMu.Unlock()
+	if len(held) > 0 {
+		began := time.Now()
+		route, cut := waitForRoute(inst, parsed, balancer, firstRouteWait)
+		lastStartWait = StartWait{Balancer: balancer, Route: route, Ms: time.Since(began).Milliseconds(), Cut: cut}
+		for _, in := range held {
+			// What a start with the inbounds in the config fails with: a port taken, an adapter
+			// that did not come up.
+			if err := core.AddInboundHandler(inst, in); err != nil {
+				return fail(inst, err)
+			}
+		}
+	}
+	if lookups.replaced() {
+		// The adapter looks names up itself now, and puts the change back when it stops.
+		lookupsToUndo = lookups.undo
+	} else {
+		lookups.undo()
+	}
+	instance = inst
 	return nil
 }
 
@@ -192,6 +239,10 @@ func Stop() error {
 	err := closeInstance(instance)
 	instance = nil
 	forgetDialerControllers()
+	if lookupsToUndo != nil {
+		lookupsToUndo()
+		lookupsToUndo = nil
+	}
 	return err
 }
 

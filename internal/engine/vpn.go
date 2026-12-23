@@ -115,6 +115,7 @@ func sameConfigs(a, b map[string][]byte) bool {
 var (
 	hasIPv6         = netx.HasIPv6
 	startCore       = core.Start
+	endStartWait    = core.EndWait
 	reinstallDriver = core.ReinstallAdapterDriver
 	raiseGuard      = guard.Raise
 	lowerGuard      = guard.Lower
@@ -240,6 +241,9 @@ func (e *Engine) openInternet() {
 
 // Disconnect stops the VPN.
 func (e *Engine) Disconnect() {
+	// A start that is waiting for its auto-select's first server (up to three seconds when none
+	// answers) holds vpnLock: it is told to go on, so "disconnect" takes no longer than it used to.
+	endStartWait()
 	e.vpnLock.Lock()
 	defer e.vpnLock.Unlock()
 	e.stopLocked(true)
@@ -471,6 +475,16 @@ func (e *Engine) startLocked(reconnect bool) error {
 	// The adapter and its routes are up: the programs are let out again, through the VPN.
 	e.restartFailures = 0
 	e.openInternet()
+	if w := core.LastStartWait(); w.Balancer != "" {
+		switch {
+		case w.Route != "":
+			e.log.Printf("auto-select chose its first server before traffic was let in: %s of %s, %d ms", w.Route, w.Balancer, w.Ms)
+		case w.Cut:
+			e.log.Printf("auto-select (%s) was not waited for: disconnect was asked for, %d ms", w.Balancer, w.Ms)
+		default:
+			e.log.Printf("auto-select (%s) chose no server in %d ms, traffic was let in through its fallback", w.Balancer, w.Ms)
+		}
+	}
 	if share != nil {
 		openShareFirewall(share.HTTPPort, share.SocksPort)
 	} else {

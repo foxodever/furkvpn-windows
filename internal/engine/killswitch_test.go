@@ -370,3 +370,44 @@ func TestAnAddressGoesThroughItsOwnServer(t *testing.T) {
 		t.Fatalf("%d starts, the last with the other server: %v", after-before, strings.Contains(config, "xroute"))
 	}
 }
+
+// A start that waits for its auto-select's first server holds the lock "disconnect" needs. The
+// wait is told to end, so the VPN goes off as soon as the start lets go and not three seconds later.
+func TestDisconnectEndsTheWaitOfAStart(t *testing.T) {
+	var fake fakeCore
+	fake.install(t)
+	oldEnd := endStartWait
+	t.Cleanup(func() { endStartWait = oldEnd })
+	cut := make(chan struct{})
+	var once sync.Once
+	endStartWait = func() { once.Do(func() { close(cut) }) }
+	waiting := make(chan struct{})
+	startCore = func([]byte) error {
+		close(waiting)
+		select {
+		case <-cut:
+			return nil
+		case <-time.After(10 * time.Second):
+			return errors.New("the wait was never ended")
+		}
+	}
+	e := withKey(t)
+
+	connected := make(chan error, 1)
+	go func() { connected <- e.Connect() }()
+	<-waiting
+	if v := vpnNow(e); v.Status != StatusConnecting {
+		t.Fatalf("while the core starts: %+v", v)
+	}
+	began := time.Now()
+	e.Disconnect()
+	if took := time.Since(began); took > 2*time.Second {
+		t.Fatalf("disconnect took %v", took)
+	}
+	if err := <-connected; err != nil {
+		t.Fatalf("the start that was hurried: %v", err)
+	}
+	if v := vpnNow(e); v.Status != StatusIdle {
+		t.Fatalf("after disconnect: %+v", v)
+	}
+}

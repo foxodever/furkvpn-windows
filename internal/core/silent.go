@@ -42,9 +42,11 @@ var (
 
 func init() { watchDialedSockets() }
 
-// watchDialedSockets has Xray show every socket it dials to watchSilence.
+// watchDialedSockets has Xray show every socket it dials to watchSilence, and to bindEarly
+// (earlybind.go).
 func watchDialedSockets() {
 	_ = internet.RegisterDialerController(watchSilence)
+	_ = internet.RegisterDialerController(bindEarly)
 }
 
 // watchSilentServers starts watching the ports of cfg's servers for as long as inst lives.
