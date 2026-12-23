@@ -4,6 +4,7 @@
   import Switch from "../components/Switch.svelte";
   import Spinner from "../components/Spinner.svelte";
   import Dialog from "../components/Dialog.svelte";
+  import ChainSheet from "../components/ChainSheet.svelte";
   import Radio from "../components/Radio.svelte";
   import Icon from "../components/Icon.svelte";
   import TelegramIcon from "../components/TelegramIcon.svelte";
@@ -18,6 +19,8 @@
   let confirmLogout = $state(false);
   let chooseTheme = $state(false);
   let choosePing = $state(false);
+  let explainKillSwitch = $state(false);
+  let chooseChain = $state(false);
   const pingTypes: PingType[] = ["proxy", "tcp", "icmp"];
   const themes: Theme[] = ["system", "dark", "light"];
   let tvCode = $state<string | null>(null);
@@ -51,6 +54,23 @@
     } catch {
       snackbar(t("error_download"));
     }
+  }
+
+  // «Проксировать сервера»: nothing to offer while the subscription has no bypass servers.
+  const chainServers = $derived(app.chain.servers.filter((e) => e.kind !== "separator").map((e) => e.key));
+  const chainCount = $derived(app.chain.chosen.filter((key) => chainServers.includes(key)).length);
+  const chainSubtitle = $derived(
+    chainServers.length === 0
+      ? t("settings_chain_unavailable")
+      : app.chain.enabled ? plural("settings_chain_on", chainCount) : t("settings_chain_hint"),
+  );
+
+  // Kill switch closes the internet with the adapter's help only: without TUN there is nothing to turn on.
+  const tunOn = $derived(s?.tun.enabled ?? true);
+  function setKillSwitch(on: boolean) {
+    setSetting("killSwitch", on);
+    // What it does and what it can't is said once, as it is turned on.
+    if (on) explainKillSwitch = true;
   }
 
   async function pickTheme(theme: Theme) {
@@ -136,6 +156,15 @@
           <Switch checked={!!s?.whitelistAutoSwitch} disabled={!s?.whitelistDetect} onchange={(v) => setSetting("whitelistAutoSwitch", v)} />
         {/snippet}
       </SettingsRow>
+      <!-- Experimental: a home server the network doesn't let through goes through a bypass server.
+           The row opens the switch and the choice of servers it goes for. -->
+      <SettingsRow
+        icon="route"
+        title={t("settings_chain")}
+        subtitle={chainSubtitle}
+        disabled={chainServers.length === 0}
+        onclick={() => (chooseChain = true)}
+      />
       <SettingsRow icon="speed" title={t("settings_ping_type")} subtitle={t(`ping_type_${s?.pingType ?? "proxy"}`)} onclick={() => (choosePing = true)} />
       <SettingsRow
         icon="wifi_tethering"
@@ -143,6 +172,17 @@
         subtitle={t(s?.share.enabled ? "share_on" : "share_off")}
         onclick={() => open("share")}
       />
+      <SettingsRow
+        icon="shield"
+        title={t("settings_kill_switch")}
+        subtitle={t(tunOn ? "settings_kill_switch_hint" : "settings_kill_switch_no_tun")}
+        disabled={!tunOn}
+        onclick={() => setKillSwitch(!s?.killSwitch)}
+      >
+        {#snippet trailing()}
+          <Switch checked={!!s?.killSwitch && tunOn} disabled={!tunOn} onchange={setKillSwitch} />
+        {/snippet}
+      </SettingsRow>
       <SettingsRow icon="tune" title={t("settings_advanced")} subtitle={t("settings_advanced_hint")} onclick={() => open("advanced")} />
       <SettingsRow icon="connected_tv" title={t("settings_connect_tv")} subtitle={t("settings_connect_tv_hint")} onclick={() => (tvCode = "")} />
 
@@ -209,6 +249,20 @@
     </div>
   </div>
 </div>
+
+{#if chooseChain}
+  <ChainSheet onclose={() => (chooseChain = false)} />
+{/if}
+
+{#if explainKillSwitch}
+  <Dialog title={t("kill_switch_title")} onclose={() => (explainKillSwitch = false)}>
+    <p>{t("kill_switch_text")}</p>
+    <p class="more">{t("kill_switch_system")}</p>
+    {#snippet actions()}
+      <button class="btn text interactive" onclick={() => (explainKillSwitch = false)}>{t("action_ok")}</button>
+    {/snippet}
+  </Dialog>
+{/if}
 
 {#if chooseTheme}
   <Dialog title={t("settings_theme")} onclose={() => (chooseTheme = false)}>
@@ -326,6 +380,9 @@
 {/if}
 
 <style>
+  .more {
+    margin-top: 12px;
+  }
   .flat {
     padding: 0 0 24px;
   }

@@ -122,11 +122,16 @@ func (e *Engine) WaitTVKey(ctx context.Context, code, token string) (string, err
 
 // postAPI sends a JSON request to furkapp.net and returns the status and the answer.
 func (e *Engine) postAPI(ctx context.Context, path string, payload any) (int, []byte, error) {
+	return e.postJSON(ctx, APIBase+path, payload)
+}
+
+// postJSON posts JSON and returns the status and the answer (its first 64 KB).
+func (e *Engine) postJSON(ctx context.Context, url string, payload any) (int, []byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return 0, nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, APIBase+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}

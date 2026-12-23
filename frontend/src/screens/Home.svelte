@@ -1,6 +1,7 @@
 <script lang="ts">
-  // The main screen: status, connect button, current server, white lists, subscription, links. In a
-  // wide window the server list stays next to it; the swap button moves it to the other side.
+  // The main screen: status, connect button, current server, white lists, subscription, links; the
+  // top bar refreshes the subscription and opens the settings. In a wide window the server list
+  // stays next to it; the swap button moves it to the other side.
   import Icon from "../components/Icon.svelte";
   import Logo from "../components/Logo.svelte";
   import Spinner from "../components/Spinner.svelte";
@@ -14,7 +15,7 @@
   import Whitelist from "./Whitelist.svelte";
   import Support from "./Support.svelte";
   import TelegramProxies from "./TelegramProxies.svelte";
-  import { app, open, act, setSetting, snackbar } from "../lib/state.svelte";
+  import { app, open, act, setSetting, snackbar, refreshSubscription } from "../lib/state.svelte";
   import { call, system } from "../lib/bridge";
   import { t, plural } from "../lib/i18n";
   import { formatBytes, formatDate, formatDuration, formatSpeed } from "../lib/format";
@@ -98,6 +99,15 @@
   <div class="topbar home-bar">
     <span class="logo"><Logo /></span>
     <span class="grow"></span>
+    <!-- What the server list's button and the row in Settings do: not everyone finds those. -->
+    <button
+      class="icon-btn interactive"
+      title={t("servers_update")}
+      disabled={app.subscription.refreshing}
+      onclick={() => refreshSubscription()}
+    >
+      {#if app.subscription.refreshing}<Spinner size={20} stroke={2} />{:else}<Icon name="refresh" />{/if}
+    </button>
     <button class="icon-btn interactive" title={t("settings")} onclick={() => open("settings")}>
       <Icon name="settings" />
     </button>
@@ -108,12 +118,17 @@
       <div class="column">
         <div class="status col">
           <span class="headline-small">
-            {t(connected ? "status_connected" : status === "connecting" ? "status_connecting" : status === "stopping" ? "status_disconnecting" : "status_disconnected")}
+            {t(connected ? "status_connected" : status === "connecting" ? (app.vpn.retries ? "status_reconnecting" : "status_connecting") : status === "stopping" ? "status_disconnecting" : "status_disconnected")}
           </span>
           <span class="title-medium muted">{connected && app.vpn.since ? formatDuration(now - app.vpn.since) : " "}</span>
-          <span class="body-medium muted session" class:hidden={!connected}>
-            {t("session_traffic", formatBytes(app.traffic.totalDown), formatBytes(app.traffic.totalUp))}
-          </span>
+          <!-- Kill switch at work says so where the session's traffic is shown otherwise. -->
+          {#if app.vpn.blocked}
+            <span class="body-medium session blocked">{t("kill_switch_blocked")}</span>
+          {:else}
+            <span class="body-medium muted session" class:hidden={!connected}>
+              {t("session_traffic", formatBytes(app.traffic.totalDown), formatBytes(app.traffic.totalUp))}
+            </span>
+          {/if}
           {#if connected && app.vpn.localPort}
             <button class="proxy-mode body-small interactive" onclick={() => open("advanced")}>{t("home_proxy_mode", String(app.vpn.localPort))}</button>
           {/if}
@@ -218,7 +233,8 @@
 
     {#if wide}
       <div class="servers-pane">
-        <ServersList>
+        <!-- The top bar's button is right above the pane. -->
+        <ServersList refreshButton={false}>
           {#snippet headerActions()}
             <button
               class="icon-btn interactive"
@@ -240,6 +256,9 @@
     <span class="grow col">
       <span class="label-medium muted">{t("server_label")}</span>
       <span class="title-medium ellipsis">{server?.title ?? "—"}</span>
+      {#if connected && app.vpn.via}
+        <span class="body-small primary-text ellipsis">{t("home_via", app.vpn.via)}</span>
+      {/if}
     </span>
     <PingText kind={server?.kind} ping={server ? app.pings.results[server.key] : undefined} />
     {#if !wide}<span class="muted"><Icon name="chevron_right" /></span>{/if}
@@ -307,6 +326,10 @@
   }
   .session {
     margin-top: 2px;
+  }
+  .blocked {
+    color: var(--error);
+    text-align: center;
   }
   .proxy-mode {
     margin-top: 8px;

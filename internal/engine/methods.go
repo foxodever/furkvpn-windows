@@ -86,6 +86,22 @@ func (e *Engine) Handle(ctx context.Context, c *ipc.Conn, method string, params 
 			return nil, err
 		}
 		return map[string]string{"key": key}, nil
+	case "signInSendCode":
+		p, err := decode[struct{ Email string }](params)
+		if err != nil {
+			return nil, err
+		}
+		return nil, e.SendSignInCode(ctx, p.Email)
+	case "signInWithCode":
+		p, err := decode[struct{ Email, Code string }](params)
+		if err != nil {
+			return nil, err
+		}
+		key, err := e.SignInWithCode(ctx, p.Email, p.Code)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"key": key}, nil
 	case "importKey":
 		p, err := decode[struct{ URL string }](params)
 		if err != nil {
@@ -107,6 +123,16 @@ func (e *Engine) Handle(ctx context.Context, c *ipc.Conn, method string, params 
 			return nil, err
 		}
 		e.PingServer(p.Key)
+		return nil, nil
+	case "pingSection":
+		p, err := decode[struct {
+			Header string
+			Keys   []string
+		}](params)
+		if err != nil {
+			return nil, err
+		}
+		e.PingSection(p.Header, p.Keys)
 		return nil, nil
 
 	case "checkWhitelist":
@@ -176,6 +202,25 @@ func (e *Engine) Handle(ctx context.Context, c *ipc.Conn, method string, params 
 			return nil, err
 		}
 		_, err = e.settings.Update(func(s *settings.Settings) { s.Routing.RemoveRule(p.Action, p.Entry) })
+		return nil, err
+	case "setRuleServer":
+		p, err := decode[struct{ Entry, Server string }](params)
+		if err != nil {
+			return nil, err
+		}
+		_, err = e.settings.Update(func(s *settings.Settings) { s.Routing.SetProxyServer(p.Entry, p.Server) })
+		return nil, err
+	case "setChainServer":
+		p, err := decode[struct {
+			Key     string
+			Enabled bool
+		}](params)
+		if err != nil {
+			return nil, err
+		}
+		return nil, e.setChainServer(p.Key, p.Enabled)
+	case "resetChain":
+		_, err := e.settings.Update(func(s *settings.Settings) { s.Chain.Reset() })
 		return nil, err
 	case "clearRules":
 		p, err := decode[struct{ Action routing.Action }](params)
@@ -310,7 +355,7 @@ func (e *Engine) set(params json.RawMessage) error {
 	asInt := func() error { return json.Unmarshal(p.Value, &n) }
 	var change func(s *settings.Settings)
 	switch p.Key {
-	case "whitelistDetect", "whitelistAutoSwitch", "connectionLog", "shareEnabled", "shareAuth", "serversOnLeft", "autoConnect",
+	case "whitelistDetect", "whitelistAutoSwitch", "connectionLog", "shareEnabled", "shareAuth", "serversOnLeft", "autoConnect", "killSwitch", "chain",
 		"routingEnabled", "routingLanDirect", "routingRuDirect", "useRecommendedExclusions", "onlySelectedApps",
 		"tunEnabled", "tunIpv6", "tunStrictDns", "systemProxy":
 		if err := asBool(); err != nil {
@@ -337,6 +382,12 @@ func (e *Engine) set(params json.RawMessage) error {
 				s.ServersOnLeft = b
 			case "autoConnect":
 				s.AutoConnect = b
+			case "killSwitch":
+				s.KillSwitch = b
+			case "chain":
+				// The user's own choice from now on, whatever the API says.
+				chosen := b
+				s.Chain.Chosen = &chosen
 			case "routingEnabled":
 				s.Routing.Enabled = b
 			case "routingLanDirect":

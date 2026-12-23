@@ -44,18 +44,84 @@ var (
 	running  atomic.Pointer[core.Instance]
 )
 
-// restoreRunningLocked gives the process-wide state back to the running instance. Hold createMu.
-func restoreRunningLocked() {
-	inst := running.Load()
-	if inst == nil {
+// restoreRunningLocked gives the process-wide state back to the running instance; created is the
+// instance core.New has just made (nil when none was). Either way Xray's dialer is left looking
+// outbounds up in dialerOutbounds. Hold createMu.
+func restoreRunningLocked(created *core.Instance) {
+	owner := running.Load()
+	if owner != nil {
+		installLogHandler(owner)
+	} else {
+		// No VPN: the DNS client stays the new instance's, as core.New set it.
+		owner = created
+	}
+	if owner == nil {
 		return
 	}
-	installLogHandler(inst)
-	if dnsClient, ok := inst.GetFeature(dns.ClientType()).(dns.Client); ok {
-		obm, _ := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
-		internet.InitSystemDialer(dnsClient, obm)
+	if dnsClient, ok := owner.GetFeature(dns.ClientType()).(dns.Client); ok {
+		internet.InitSystemDialer(dnsClient, dialerOutbounds{})
 	}
 }
+
+// dialerOutbounds is where Xray's dialer finds the outbound a server opens its connections through
+// ("dialerProxy"). Xray keeps one outbound manager for that per process, and with the running
+// VPN's put back after every throwaway instance, a delay test whose servers go through an
+// outbound of their own found only what the VPN's config has: the template's "fragment" happens
+// to be there too, the bypass a home server is tried through is not, and the try failed with "no
+// outbound handler". A tag is looked up in the running instance, then in the throwaway ones alive
+// right now; the service gives what it adds for a try names no other config has (xrayconf.Chain).
+type dialerOutbounds struct{}
+
+var (
+	testOutboundsMu sync.Mutex
+	testOutbounds   = map[*core.Instance]outbound.Manager{}
+)
+
+// shareOutbounds lets the dialer see a throwaway instance's outbounds until forgetOutbounds.
+func shareOutbounds(inst *core.Instance) {
+	if om, ok := inst.GetFeature(outbound.ManagerType()).(outbound.Manager); ok && om != nil {
+		testOutboundsMu.Lock()
+		testOutbounds[inst] = om
+		testOutboundsMu.Unlock()
+	}
+}
+
+func forgetOutbounds(inst *core.Instance) {
+	testOutboundsMu.Lock()
+	delete(testOutbounds, inst)
+	testOutboundsMu.Unlock()
+}
+
+func (dialerOutbounds) GetHandler(tag string) outbound.Handler {
+	if inst := running.Load(); inst != nil {
+		if om, ok := inst.GetFeature(outbound.ManagerType()).(outbound.Manager); ok && om != nil {
+			if h := om.GetHandler(tag); h != nil {
+				return h
+			}
+		}
+	}
+	testOutboundsMu.Lock()
+	defer testOutboundsMu.Unlock()
+	for _, om := range testOutbounds {
+		if h := om.GetHandler(tag); h != nil {
+			return h
+		}
+	}
+	return nil
+}
+
+// The rest of outbound.Manager: the dialer asks for nothing else.
+func (dialerOutbounds) Type() interface{}                   { return outbound.ManagerType() }
+func (dialerOutbounds) Start() error                        { return nil }
+func (dialerOutbounds) Close() error                        { return nil }
+func (dialerOutbounds) GetDefaultHandler() outbound.Handler { return nil }
+func (dialerOutbounds) AddHandler(context.Context, outbound.Handler) error {
+	return errors.New("the dialer's view of the outbounds can't be changed")
+}
+func (dialerOutbounds) RemoveHandler(context.Context, string) error {
+	return errors.New("the dialer's view of the outbounds can't be changed")
+}
+func (dialerOutbounds) ListHandlers(context.Context) []outbound.Handler { return nil }
 
 // Version of the embedded Xray-core.
 func Version() string { return core.Version() }
@@ -95,7 +161,7 @@ func Start(configJSON []byte) error {
 	createMu.Lock()
 	running.Store(inst)
 	// A delay test may have created its instance after this one and taken over the process-wide state.
-	restoreRunningLocked()
+	restoreRunningLocked(nil)
 	createMu.Unlock()
 	return nil
 }
@@ -252,4 +318,30 @@ func RecheckServers() {
 		tags = append(tags, s.OutboundTag)
 	}
 	checker.Check(tags)
+}
+
+// checkedServers lists the servers the observatory of inst is set to check, also those without a
+// result yet, and those result has.
+func checkedServers(inst *core.Instance, cfg jsonx.Object, result *observatory.ObservationResult) []string {
+	seen := map[string]bool{}
+	var tags []string
+	add := func(tag string) {
+		if tag != "" && !seen[tag] {
+			seen[tag] = true
+			tags = append(tags, tag)
+		}
+	}
+	if selectors := jsonx.Strings(jsonx.Obj(cfg["burstObservatory"])["subjectSelector"]); len(selectors) > 0 {
+		if hs, ok := inst.GetFeature(outbound.ManagerType()).(outbound.HandlerSelector); ok {
+			for _, tag := range hs.Select(selectors) {
+				add(tag)
+			}
+		}
+	}
+	if result != nil {
+		for _, s := range result.Status {
+			add(s.OutboundTag)
+		}
+	}
+	return tags
 }

@@ -1,12 +1,13 @@
 <script lang="ts">
-  // Welcome screen (and "Сменить ключ"): sign in with Telegram, the website or a phone (its QR
-  // code), paste or type the key.
+  // Welcome screen (and "Сменить ключ"): sign in with Telegram, the website (its page, or a code
+  // sent by email) or a phone (its QR code), paste or type the key.
   import Icon from "../components/Icon.svelte";
   import Logo from "../components/Logo.svelte";
   import TelegramIcon from "../components/TelegramIcon.svelte";
   import Dialog from "../components/Dialog.svelte";
   import TopBar from "../components/TopBar.svelte";
   import PhoneSignIn from "../components/PhoneSignIn.svelte";
+  import SignInSheet from "../components/SignInSheet.svelte";
   import { app, pasteKey, submitKey } from "../lib/state.svelte";
   import { system } from "../lib/bridge";
   import { t } from "../lib/i18n";
@@ -14,10 +15,8 @@
   let { canGoBack = false }: { canGoBack?: boolean } = $props();
   let showManual = $state(false);
   let showQr = $state(false);
+  let showSignIn = $state(false);
   let manual = $state("");
-
-  // The account page on the site: its "Войти в приложение FurkVPN" button adds the key here.
-  const installUrl = $derived(`https://${app.config.site.domain}/dashboard/install`);
 </script>
 
 <div class="page">
@@ -37,8 +36,7 @@
           <TelegramIcon size={22} />
           {t("onboarding_telegram")}
         </button>
-        <div class="body-small muted center tg-hint">{t("onboarding_telegram_hint")}</div>
-        <button class="btn tonal large wide interactive" onclick={() => system.openURL(installUrl)}>
+        <button class="btn tonal large wide interactive" onclick={() => (showSignIn = true)}>
           <Icon name="language" />
           {t("onboarding_site")}
         </button>
@@ -61,6 +59,16 @@
     onclose={() => (showQr = false)}
     onkey={(key) => {
       showQr = false;
+      submitKey(key);
+    }}
+  />
+{/if}
+
+{#if showSignIn}
+  <SignInSheet
+    onclose={() => (showSignIn = false)}
+    onkey={(key) => {
+      showSignIn = false;
       submitKey(key);
     }}
   />
@@ -132,11 +140,5 @@
     flex-direction: column;
     align-items: center;
     gap: 12px;
-  }
-  .tg-hint {
-    margin: -4px 0 8px;
-  }
-  .center {
-    text-align: center;
   }
 </style>

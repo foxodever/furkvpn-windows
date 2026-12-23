@@ -9,6 +9,12 @@ export interface VpnView {
   share?: { httpPort: number; socksPort: number; auth: boolean };
   /** Without TUN: the port of the proxy on 127.0.0.1. */
   localPort?: number;
+  /** While "connecting": the core's restart failed this many times in a row and is tried again. */
+  retries?: number;
+  /** Kill switch keeps the internet closed meanwhile. */
+  blocked?: boolean;
+  /** «Проксировать сервера»: the bypass server the connected one is reached through. */
+  via?: string;
 }
 
 export interface Traffic {
@@ -83,11 +89,12 @@ export interface UpdateInfo {
   changelog?: string;
 }
 
-/** A proxy Telegram adds from its link (https://t.me/… or tg://…). */
+/** A proxy for Telegram: a link Telegram adds it from (telegram: true), or any other link, for the browser. */
 export interface TelegramProxy {
   title: string;
   url: string;
   flag?: string;
+  telegram: boolean;
 }
 
 export interface RemoteConfig {
@@ -143,6 +150,7 @@ export interface SettingsView {
   connectionLog: boolean;
   skippedUpdate: number;
   autoConnect: boolean;
+  killSwitch: boolean;
   share: ShareSettings;
   tun: TunSettings;
 }
@@ -175,6 +183,22 @@ export interface RoutingView {
   direct: RuleView[];
   proxy: RuleView[];
   block: RuleView[];
+  /** Addresses of "proxy" (as stored) that go through a server of their own, to its key. */
+  proxyServers: Record<string, string>;
+}
+
+/** Settings → «Проксировать сервера». */
+export interface ChainView {
+  /** The switch as it stands: the user's choice or, without one, the API's. */
+  enabled: boolean;
+  /** The API names the servers that are on by themselves. */
+  listed: boolean;
+  /** Something was ticked by hand. */
+  changed: boolean;
+  /** The servers that could go through a bypass, under their section headers. */
+  servers: ServerEntry[];
+  /** Keys of the ticked ones. */
+  chosen: string[];
 }
 
 export type WhitelistStatus = "unknown" | "all_ok" | "whitelist" | "no_internet";
@@ -206,6 +230,8 @@ export interface Ping {
 
 export interface PingsView {
   pinging: boolean;
+  /** Section headers (by key) whose own ping button is at work. */
+  sections: string[];
   results: Record<string, Ping>;
   whitelistOnly: boolean;
 }

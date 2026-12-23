@@ -30,6 +30,13 @@ ShowUninstDetails nevershow
 
 Name "${APP}"
 OutFile "${OUT}"
+
+; The publisher's signature: -DSIGN=<build/sign.sh> signs the uninstaller before it is packed and
+; the installer once it is written. Without it both come out unsigned.
+!ifdef SIGN
+  !uninstfinalize '"${SIGN}" "%1"' = 0
+  !finalize '"${SIGN}" "%1"' = 0
+!endif
 InstallDir "$PROGRAMFILES64\${APP}"
 BrandingText "${APP} ${VERSION}"
 

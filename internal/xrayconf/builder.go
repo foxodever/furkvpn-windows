@@ -8,6 +8,7 @@ package xrayconf
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -66,6 +67,9 @@ type Routing struct {
 	Direct    []string
 	Proxy     []string
 	Block     []string
+	// The server an address of Proxy goes through instead of the connected one: the address as
+	// it is stored to the server's key.
+	ProxyServers map[string]string
 }
 
 func (r Routing) rules(a routing.Action) []string {
@@ -97,6 +101,11 @@ type Options struct {
 	Fallback string
 	// File for Xray's own errors (never the visited addresses); none when empty.
 	ErrorLog string
+	// The configs of the servers of Routing.ProxyServers, by key.
+	RouteServers map[string][]byte
+	// The config of the server each of them is reached through, for the ones that don't answer by
+	// themselves (Settings → «Проксировать сервера»), by the same keys.
+	RouteVias map[string][]byte
 }
 
 var ruleConditions = map[string]bool{
@@ -126,6 +135,17 @@ var nonLocalSources = []string{
 const (
 	DNSLevel       = 53
 	DNSIdleSeconds = 10
+)
+
+// QUICSinkTag is where QUIC that must not get through is left without an answer (userRules): a
+// DNS outbound that takes no question, so it drops every packet and opens nothing. Unlike a
+// server that refuses, it keeps the connection: Xray's TUN tells UDP connections apart by the
+// sender's port alone, so whatever that port sends next (the browser repeating itself) is dropped
+// here too, for as long as packets keep coming and QUICSinkIdleSeconds after the last.
+const (
+	QUICSinkTag         = "user-quic-sink"
+	QUICSinkLevel       = 443
+	QUICSinkIdleSeconds = 30
 )
 
 // withDNSLevel puts a DNS outbound on DNSLevel unless the panel gave it a level of its own.
@@ -263,9 +283,57 @@ func Build(raw []byte, opt Options) ([]byte, error) {
 	}
 	// The user's own rules go before the panel's ones.
 	if opt.Routing != nil && opt.Routing.Enabled {
-		first = append(first, userRules(*opt.Routing, template, templateRules, &outbounds)...)
+		r := *opt.Routing
+		// Addresses of «Через VPN» with a server of their own: the servers are brought in, each
+		// once and only when something goes there.
+		var wanted []string
+		for _, entry := range r.Proxy {
+			if key := r.ProxyServers[entry]; key != "" && opt.RouteServers[key] != nil && !slices.Contains(wanted, key) {
+				wanted = append(wanted, key)
+			}
+		}
+		slices.Sort(wanted)
+		if len(wanted) > MaxRouteServers {
+			wanted = wanted[:MaxRouteServers]
+		}
+		// A server one of them is reached through is brought in once for all that go through it;
+		// "": it has no server.
+		dialers := map[string]string{}
+		vias := map[string]target{}
+		for index, key := range wanted {
+			before := len(outbounds)
+			to, ok := importServer(opt.RouteServers[key], RoutePrefix+strconv.Itoa(index+1)+"-", &outbounds, routingSection, out)
+			if !ok {
+				continue
+			}
+			vias[key] = to
+			via := opt.RouteVias[key]
+			if via == nil {
+				continue
+			}
+			var own []int
+			for _, i := range dialedDirectly(outbounds) {
+				if i >= before {
+					own = append(own, i)
+				}
+			}
+			dialer, known := dialers[string(via)]
+			if !known {
+				number := strconv.Itoa(len(dialers) + 1)
+				dialer, _ = importDialer(via, routeViaPrefix+number+"-", routeLoopTag+number, &outbounds, routingSection, out, &templateRules)
+				dialers[string(via)] = dialer
+			}
+			if dialer != "" {
+				for _, i := range own {
+					outbounds[i] = withDialer(jsonx.Obj(outbounds[i]), dialer)
+				}
+			}
+		}
+		first = append(first, userRules(r, template, templateRules, &outbounds, vias, jsonx.Objects(routingSection["balancers"]))...)
 	}
-	routingSection["rules"] = append(first, templateRules...)
+	// What a chain's loopback outbound puts back into routing goes to its bypass before any
+	// other rule sees it.
+	routingSection["rules"] = loopRulesFirst(append(first, templateRules...))
 
 	// Auto-select sends traffic to the balancer's fallback until its first checks finish and while
 	// none of its servers answers; start with the server that was best a moment ago.
@@ -326,6 +394,9 @@ func Build(raw []byte, opt Options) ([]byte, error) {
 	levels := jsonx.Clone(jsonx.Obj(policy["levels"]))
 	if _, ok := levels[strconv.Itoa(DNSLevel)]; !ok {
 		levels[strconv.Itoa(DNSLevel)] = jsonx.Object{"connIdle": DNSIdleSeconds}
+	}
+	if hasTag(outbounds, QUICSinkTag) {
+		levels[strconv.Itoa(QUICSinkLevel)] = jsonx.Object{"connIdle": QUICSinkIdleSeconds}
 	}
 	policy["levels"] = levels
 	out["policy"] = policy
@@ -395,21 +466,20 @@ func localInbound(port int, sniffing jsonx.Object) jsonx.Object {
 
 // userRules: blocked first, then direct (with the LAN and .ru presets), then through VPN.
 // "Through VPN" uses the same route as the panel's catch-all rule, so it also works for
-// auto-select configs with balancers.
-func userRules(r Routing, template []jsonx.Object, templateRules []any, outbounds *[]any) []any {
-	var catchAll jsonx.Object
-	for _, rule := range jsonx.Objects(templateRules) {
-		conditional := false
-		for key := range rule {
-			if ruleConditions[key] {
-				conditional = true
-				break
-			}
-		}
-		if !conditional && (rule["balancerTag"] != nil || rule["outboundTag"] != nil) {
-			catchAll = rule
-		}
-	}
+// auto-select configs with balancers; an address with a server of its own goes where vias says
+// for that server, balancers being the ones those targets may name.
+//
+// QUIC (HTTP/3) of a site gets a rule of its own where the site's rule would end it at once: a
+// site whose own server takes no QUIC (refusesQUIC). Xray knows the site of a QUIC connection
+// from its first packets only. When that connection is ended, the browser's next packet from the
+// same port starts a new one, and what a browser repeats is often a part of the greeting with no
+// name to read: no site, no rule of the user's, and the connected server carries it. So a site
+// with a server of its own was reached through the connected one, every other time. In
+// QUICSinkTag the connection stays and takes the repeats with it; the browser gets no answer and
+// goes on over TCP, where the name is always there. A blocked site needs none of this: Xray's
+// "blackhole" keeps a UDP connection itself (half a minute and more) and swallows the repeats.
+func userRules(r Routing, template []jsonx.Object, templateRules []any, outbounds *[]any, vias map[string]target, balancers []jsonx.Object) []any {
+	catchAll := catchAll(templateRules)
 	proxyKey, proxyTag := "outboundTag", ""
 	switch {
 	case catchAll != nil && jsonx.S(catchAll, "balancerTag") != "":
@@ -432,14 +502,20 @@ func userRules(r Routing, template []jsonx.Object, templateRules []any, outbound
 	}
 
 	var result []any
-	for _, action := range routing.Actions {
-		entries := append([]string{}, r.rules(action)...)
-		if action == routing.Direct && r.LANDirect {
-			entries = append(entries, routing.LANRanges...)
+	// An outbound for a list is looked for (and made, when the template has none) only when the
+	// list has something.
+	sink := func() string {
+		if !hasTag(*outbounds, QUICSinkTag) {
+			*outbounds = append(*outbounds, jsonx.Object{
+				"tag":      QUICSinkTag,
+				"protocol": "dns",
+				"settings": jsonx.Object{"userLevel": QUICSinkLevel, "rules": []any{jsonx.Object{"action": "drop"}}},
+			})
 		}
-		if action == routing.Direct && r.RUDirect {
-			entries = append(entries, routing.RUDomains...)
-		}
+		return QUICSinkTag
+	}
+	// holdQUIC: whether the QUIC of these sites is left without an answer instead of going to t.
+	add := func(entries []string, to func() target, holdQUIC func(t target) bool) {
 		seen := map[string]bool{}
 		var ips, domains []any
 		for _, e := range entries {
@@ -455,25 +531,122 @@ func userRules(r Routing, template []jsonx.Object, templateRules []any, outbound
 			}
 		}
 		if len(ips) == 0 && len(domains) == 0 {
-			continue
+			return
 		}
-		key, tag := "outboundTag", ""
-		switch action {
-		case routing.Block:
-			tag = tagOf(template, outbounds, "blackhole", UserBlockTag)
-		case routing.Direct:
-			tag = tagOf(template, outbounds, "freedom", UserDirectTag)
-		default:
-			key, tag = proxyKey, proxyTag
-		}
+		t := to()
 		if len(domains) > 0 {
-			result = append(result, jsonx.Object{"type": "field", "domain": domains, key: tag})
+			// Only QUIC gives a site's name over UDP, so with "domain" this is QUIC and nothing else.
+			if holdQUIC != nil && holdQUIC(t) {
+				result = append(result, jsonx.Object{
+					"type": "field", "domain": slices.Clone(domains), "network": "udp", "port": "443", "outboundTag": sink(),
+				})
+			}
+			result = append(result, jsonx.Object{"type": "field", "domain": domains, t.key: t.tag})
 		}
 		if len(ips) > 0 {
-			result = append(result, jsonx.Object{"type": "field", "ip": ips, key: tag})
+			result = append(result, jsonx.Object{"type": "field", "ip": ips, t.key: t.tag})
+		}
+	}
+	for _, action := range routing.Actions {
+		entries := append([]string{}, r.rules(action)...)
+		switch action {
+		case routing.Block:
+			add(entries, func() target { return target{"outboundTag", tagOf(template, outbounds, "blackhole", UserBlockTag)} }, nil)
+		case routing.Direct:
+			if r.LANDirect {
+				entries = append(entries, routing.LANRanges...)
+			}
+			if r.RUDirect {
+				entries = append(entries, routing.RUDomains...)
+			}
+			add(entries, func() target { return target{"outboundTag", tagOf(template, outbounds, "freedom", UserDirectTag)} }, nil)
+		default:
+			// Through VPN: the addresses with a server of their own first, server by server, then
+			// the rest through the connected one.
+			own := map[string][]string{}
+			var rest []string
+			for _, e := range entries {
+				if key := r.ProxyServers[e]; key != "" {
+					if _, ok := vias[key]; ok {
+						own[key] = append(own[key], e)
+						continue
+					}
+				}
+				rest = append(rest, e)
+			}
+			keys := make([]string, 0, len(own))
+			for key := range own {
+				keys = append(keys, key)
+			}
+			slices.Sort(keys)
+			for _, key := range keys {
+				list := own[key]
+				slices.Sort(list)
+				add(list, func() target { return vias[key] }, func(t target) bool { return refusesQUIC(t, *outbounds, balancers) })
+			}
+			// With the connected server the repeats have nowhere else to go.
+			add(rest, func() target { return target{proxyKey, proxyTag} }, nil)
 		}
 	}
 	return result
+}
+
+// refusesQUIC reports whether QUIC sent to t can be refused as soon as it gets there: by the
+// server itself or by any server the balancer may pick.
+func refusesQUIC(t target, outbounds []any, balancers []jsonx.Object) bool {
+	picked := func(tag string) bool { return tag == t.tag }
+	if t.key == "balancerTag" {
+		picked = func(string) bool { return false }
+		for _, b := range balancers {
+			if jsonx.S(b, "tag") != t.tag {
+				continue
+			}
+			selectors, fallback := jsonx.Strings(b["selector"]), jsonx.S(b, "fallbackTag")
+			picked = func(tag string) bool {
+				return tag != "" && (tag == fallback || slices.ContainsFunc(selectors, func(prefix string) bool { return strings.HasPrefix(tag, prefix) }))
+			}
+			break
+		}
+	}
+	for _, o := range outbounds {
+		if ob := jsonx.Obj(o); ob != nil && picked(jsonx.S(ob, "tag")) && outboundRefusesQUIC(ob) {
+			return true
+		}
+	}
+	return false
+}
+
+const visionFlow = "xtls-rprx-vision"
+
+// outboundRefusesQUIC: Xray ends UDP to port 443 at once in a VLESS outbound with the Vision flow
+// ("xtls-rprx-vision"; "…-udp443" lets it through), in one with Mux unless told otherwise, and
+// any UDP in an HTTP proxy.
+func outboundRefusesQUIC(ob jsonx.Object) bool {
+	if mux := jsonx.Obj(ob["mux"]); mux != nil {
+		if on, _ := mux["enabled"].(bool); on {
+			if way := jsonx.S(mux, "xudpProxyUDP443"); way == "" || way == "reject" {
+				return true
+			}
+		}
+	}
+	settings := jsonx.Obj(ob["settings"])
+	switch jsonx.S(ob, "protocol") {
+	case "http":
+		return true
+	case "vless":
+		// The flat way to write a server, and the older one with "vnext".
+		if jsonx.S(settings, "flow") == visionFlow {
+			return true
+		}
+		for _, server := range jsonx.Objects(settings["vnext"]) {
+			for _, user := range jsonx.Objects(server["users"]) {
+				if jsonx.S(user, "flow") == visionFlow {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // tagOf finds the template's outbound of a protocol, or adds one.

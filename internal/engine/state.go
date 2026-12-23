@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -34,6 +35,13 @@ type vpnView struct {
 	Share *shareView `json:"share,omitempty"`
 	// Without the TUN: the port of the proxy on 127.0.0.1 that programs use.
 	LocalPort int `json:"localPort,omitempty"`
+	// The core is not running: its restart failed this many times in a row and is tried again
+	// (Status is "connecting").
+	Retries int `json:"retries,omitempty"`
+	// Kill switch keeps the internet closed meanwhile.
+	Blocked bool `json:"blocked,omitempty"`
+	// «Проксировать сервера»: the bypass server the connected one is reached through.
+	Via string `json:"via,omitempty"`
 }
 
 type shareView struct {
@@ -112,6 +120,7 @@ type settingsView struct {
 	ConnectionLog           bool           `json:"connectionLog"`
 	SkippedUpdate           int            `json:"skippedUpdate"`
 	AutoConnect             bool           `json:"autoConnect"`
+	KillSwitch              bool           `json:"killSwitch"`
 	Share                   settings.Share `json:"share"`
 	Tun                     settings.Tun   `json:"tun"`
 }
@@ -119,7 +128,7 @@ type settingsView struct {
 // sliceNames are the parts of the state; each is sent to the windows only when it changes.
 var sliceNames = []string{
 	"meta", "vpn", "traffic", "subscription", "account", "config", "settings", "exclusions",
-	"routing", "whitelist", "pings", "update", "lan",
+	"routing", "whitelist", "pings", "update", "lan", "chain",
 }
 
 // slice builds one part of the state.
@@ -164,6 +173,7 @@ func (e *Engine) slice(name string) any {
 			ConnectionLog:           s.ConnectionLog,
 			SkippedUpdate:           s.SkippedUpdate,
 			AutoConnect:             s.AutoConnect,
+			KillSwitch:              s.KillSwitch,
 			Share:                   s.Share,
 			Tun:                     s.Tun,
 		}
@@ -187,7 +197,11 @@ func (e *Engine) slice(name string) any {
 			"direct":    ruleViews(r.Direct),
 			"proxy":     ruleViews(r.Proxy),
 			"block":     ruleViews(r.Block),
+			// Addresses of "proxy" (as stored) with a server of their own, to its key.
+			"proxyServers": nonNil(r.ProxyServers),
 		}
+	case "chain":
+		return e.chainSlice()
 	case "pings":
 		info, cfg := e.subs.Info(), e.cfg()
 		e.mu.Lock()
@@ -196,7 +210,12 @@ func (e *Engine) slice(name string) any {
 		for k, v := range e.pings {
 			results[k] = v
 		}
-		return map[string]any{"pinging": e.pinging, "results": results, "whitelistOnly": e.pingWhitelistOnlyLocked(info, cfg)}
+		sections := make([]string, 0, len(e.pingingSections))
+		for header := range e.pingingSections {
+			sections = append(sections, header)
+		}
+		sort.Strings(sections)
+		return map[string]any{"pinging": e.pinging, "sections": sections, "results": results, "whitelistOnly": e.pingWhitelistOnlyLocked(info, cfg)}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -323,4 +342,11 @@ func (e *Engine) message(code string, args ...string) {
 	if e.server != nil {
 		e.server.Broadcast("message", map[string]any{"code": code, "args": args})
 	}
+}
+
+func nonNil(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
 }

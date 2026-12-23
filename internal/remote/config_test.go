@@ -82,20 +82,31 @@ func TestWindowsProgramsAreFileNames(t *testing.T) {
 	}
 }
 
-func TestOnlyTelegramLinksAreKept(t *testing.T) {
+// Telegram's own links go to Telegram, any other web link to the browser; the rest is dropped.
+func TestProxyLinks(t *testing.T) {
 	cfg, _ := Decode([]byte(`{"telegramProxies":[
 	  {"title":"Польша","flag":"🇵🇱","url":"https://t.me/webproxy?server=a.net%2Fx&secret=s"},
 	  {"title":"MTProto","url":" tg://proxy?server=1.2.3.4&port=443&secret=dd00"},
-	  {"title":"Чужой","url":"https://evil.example/t.me/proxy"},
+	  {"title":"Список","url":"https://example.org/t.me/proxy","telegram":true},
 	  {"title":"","url":"https://t.me/proxy?server=b"},
-	  {"title":"Unknown field","url":"HTTPS://t.me/socks?server=c&port=1080","extra":1}
+	  {"title":"Файл","url":"file:///C:/Windows/System32/calc.exe"},
+	  {"title":"Скрипт","url":"javascript:alert(1)"},
+	  {"title":"Без схемы","url":"t.me/proxy?server=d"},
+	  {"title":"Страница","url":"HTTP://proxies.example/"},
+	  {"title":"Unknown field","url":"HTTPS://t.me/socks?server=c&port=1080","extra":1},
+	  {"title":"Старый адрес","url":"https://telegram.me/proxy?server=e"}
 	]}`))
-	var titles []string
+	var got []string
 	for _, p := range cfg.TelegramProxies {
-		titles = append(titles, p.Title)
+		kind := "browser"
+		if p.Telegram {
+			kind = "telegram"
+		}
+		got = append(got, p.Title+":"+kind)
 	}
-	if strings.Join(titles, ",") != "Польша,MTProto,Unknown field" || cfg.TelegramProxies[1].URL != "tg://proxy?server=1.2.3.4&port=443&secret=dd00" {
-		t.Fatalf("%+v", cfg.TelegramProxies)
+	want := "Польша:telegram,MTProto:telegram,Список:browser,Страница:browser,Unknown field:telegram,Старый адрес:telegram"
+	if strings.Join(got, ",") != want || cfg.TelegramProxies[1].URL != "tg://proxy?server=1.2.3.4&port=443&secret=dd00" {
+		t.Fatalf("%v\n%+v", got, cfg.TelegramProxies)
 	}
 	if none, _ := Decode([]byte(`{}`)); none.TelegramProxies == nil || len(none.TelegramProxies) != 0 {
 		t.Fatalf("no proxies by default: %#v", none.TelegramProxies)
@@ -129,5 +140,34 @@ func TestListsAreNeverNull(t *testing.T) {
 				t.Errorf("%s settings: %s is null", name, m[1])
 			}
 		}
+	}
+}
+
+// «Проксировать сервера»: on until the API turns it off; a list the API doesn't send is not an
+// empty one (the app then chooses by itself).
+func TestChainKeys(t *testing.T) {
+	cfg, err := Decode([]byte(`{"whitelist": {}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := cfg.Whitelist; !w.ChainOn() || w.ChainServers != nil || w.ChainVia != nil {
+		t.Errorf("without the keys: on %v, servers %v, via %v", w.ChainOn(), w.ChainServers, w.ChainVia)
+	}
+	cfg, err = Decode([]byte(`{"whitelist": {"chainHome": false, "chainServers": [], "chainVia": ["🇪🇺 Автовыбор LTE"]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := cfg.Whitelist
+	if w.ChainOn() {
+		t.Error("the API turned it off and it is on")
+	}
+	if w.ChainServers == nil || len(*w.ChainServers) != 0 {
+		t.Errorf("an empty list of servers: %v", w.ChainServers)
+	}
+	if w.ChainVia == nil || len(*w.ChainVia) != 1 {
+		t.Errorf("the list of bypasses: %v", w.ChainVia)
+	}
+	if cfg, _ = Decode([]byte(`{"whitelist": {"chainServers": null}}`)); cfg.Whitelist.ChainServers != nil {
+		t.Error("null is no list")
 	}
 }

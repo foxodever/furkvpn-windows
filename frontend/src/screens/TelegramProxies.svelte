@@ -1,6 +1,7 @@
 <script lang="ts">
   // "Прокси для Telegram": proxies from the API. A click hands the link to Telegram (tg://) or to the
-  // browser (https://t.me/…, whose page opens Telegram), which offers to add the proxy.
+  // browser (https://t.me/…, whose page opens Telegram), which offers to add the proxy. A link that
+  // isn't Telegram's (a page that lists the proxies) simply opens in the browser: "Открыть".
   import Dialog from "../components/Dialog.svelte";
   import TelegramIcon from "../components/TelegramIcon.svelte";
   import { app } from "../lib/state.svelte";
@@ -18,7 +19,7 @@
         {#if proxy.flag}<span class="title-large">{proxy.flag}</span>{:else}<span class="primary-text"><TelegramIcon /></span>{/if}
       </span>
       <span class="body-large grow">{proxy.title}</span>
-      <span class="label-large primary-text">{t("tg_proxies_add")}</span>
+      <span class="label-large primary-text">{t(proxy.telegram ? "tg_proxies_add" : "tg_proxies_open")}</span>
     </button>
   {/each}
 </Dialog>

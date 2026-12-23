@@ -166,6 +166,13 @@ func TestUserRulesGoBeforeServerRulesAndUseTheBalancer(t *testing.T) {
 	if jsonx.Strings(r[6]["protocol"])[0] != "bittorrent" {
 		t.Fatal("then the panel's rules")
 	}
+	// A blocked site's QUIC needs no hold: the blackhole keeps a UDP connection itself.
+	if data, _ := jsonx.Marshal(cfg); strings.Contains(string(data), QUICSinkTag) {
+		t.Fatal("nothing to hold")
+	}
+	if levels := jsonx.Obj(jsonx.Obj(cfg["policy"])["levels"]); len(levels) != 1 {
+		t.Fatalf("%v", levels)
+	}
 	// Turned off: none of the user's rules.
 	off := build(t, auto, Options{Tun: tun, Routing: &Routing{Enabled: false, Block: []string{"1.2.3.4"}}})
 	if len(rules(off)) != 3 {

@@ -49,7 +49,17 @@ type vpnSlice struct {
 	Status    string `json:"status"`
 	ServerKey string `json:"serverKey"`
 	LocalPort int    `json:"localPort"`
+	// While "connecting": the core's restart failed this many times in a row and is tried again.
+	Retries int `json:"retries"`
+	// Kill switch keeps the internet closed meanwhile.
+	Blocked bool `json:"blocked"`
+	// «Проксировать сервера»: the bypass server the connected one is reached through.
+	Via string `json:"via"`
 }
+
+// held: Kill switch has kept the internet closed for some tries already, which is worth telling
+// (the first ones pass in seconds, usually unnoticed).
+func (v vpnSlice) held() bool { return v.Blocked && v.Retries >= 3 }
 
 func newApp(args []string) *App {
 	exe, _ := os.Executable()
@@ -325,7 +335,9 @@ func (a *App) watchState(data json.RawMessage) {
 		return
 	}
 	a.mu.Lock()
+	closed := false
 	if parts.VPN != nil {
+		closed = parts.VPN.held() && !a.vpn.held()
 		a.vpn = *parts.VPN
 	}
 	if parts.Settings != nil {
@@ -340,6 +352,10 @@ func (a *App) watchState(data json.RawMessage) {
 	a.mu.Unlock()
 	if a.tray != nil && (parts.VPN != nil || parts.Subscription != nil) {
 		a.tray.update()
+		if closed {
+			// The window is usually in the tray, and the internet has just gone: say why.
+			a.tray.balloon("FurkVPN", a.text("kill_switch_blocked"))
+		}
 	}
 	if parts.VPN != nil || parts.Settings != nil {
 		a.syncSystemProxy()
@@ -347,10 +363,10 @@ func (a *App) watchState(data json.RawMessage) {
 }
 
 // trayState is what the tray icon shows.
-func (a *App) trayState() (status, server string, online bool) {
+func (a *App) trayState() (vpn vpnSlice, server string, online bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.vpn.Status, a.names[a.vpn.ServerKey], a.online
+	return a.vpn, a.names[a.vpn.ServerKey], a.online
 }
 
 // vpnCommand runs "connect", "disconnect" or "toggle" once the service has told its state (the

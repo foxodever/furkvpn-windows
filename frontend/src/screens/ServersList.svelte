@@ -13,7 +13,12 @@
   import type { Snippet } from "svelte";
   import { onMount } from "svelte";
 
-  let { onselected, headerActions }: { onselected?: () => void; headerActions?: Snippet } = $props();
+  // refreshButton is off where the main screen's own "refresh" is right above the list.
+  let {
+    onselected,
+    headerActions,
+    refreshButton = true,
+  }: { onselected?: () => void; headerActions?: Snippet; refreshButton?: boolean } = $props();
 
   // Names mix "⚡" and "⚡️": compare without the emoji variation selector.
   const norm = (s: string) => s.replaceAll("️", "");
@@ -33,6 +38,17 @@
         header = null;
         out.push(e);
       }
+    }
+    return out;
+  });
+
+  // What each section header's ping button checks: the servers shown under it.
+  const sections = $derived.by(() => {
+    const out: Record<string, string[]> = {};
+    let current: string[] | null = null;
+    for (const e of visible) {
+      if (e.kind === "separator") current = out[e.key] ??= [];
+      else current?.push(e.key);
     }
     return out;
   });
@@ -74,14 +90,16 @@
     <button class="icon-btn interactive" title={t("servers_test")} onclick={() => act("testPings")}>
       {#if app.pings.pinging}<Spinner size={20} stroke={2} />{:else}<Icon name="speed" />{/if}
     </button>
-    <button
-      class="icon-btn interactive"
-      title={t("servers_update")}
-      disabled={app.subscription.refreshing}
-      onclick={() => refreshSubscription()}
-    >
-      {#if app.subscription.refreshing}<Spinner size={20} stroke={2} />{:else}<Icon name="refresh" />{/if}
-    </button>
+    {#if refreshButton}
+      <button
+        class="icon-btn interactive"
+        title={t("servers_update")}
+        disabled={app.subscription.refreshing}
+        onclick={() => refreshSubscription()}
+      >
+        {#if app.subscription.refreshing}<Spinner size={20} stroke={2} />{:else}<Icon name="refresh" />{/if}
+      </button>
+    {/if}
   </div>
   {#if app.pings.whitelistOnly}
     <div class="body-small muted hint">{t("servers_whitelist_ping")}</div>
@@ -107,7 +125,18 @@
   <div class="list" bind:this={list}>
     {#each visible as entry (entry.key)}
       {#if entry.kind === "separator"}
-        <div class="section label-large">{entry.title}</div>
+        {@const busy = app.pings.sections.includes(entry.key)}
+        <div class="section">
+          <span class="label-large grow ellipsis">{entry.title}</span>
+          <!-- Stays in place while pinging, like the button above the list; a second press changes nothing. -->
+          <button
+            class="icon-btn interactive"
+            title={t("servers_test_section", entry.title)}
+            onclick={() => act("pingSection", { header: entry.key, keys: sections[entry.key] ?? [] })}
+          >
+            {#if busy}<Spinner size={16} stroke={2} />{:else}<Icon name="speed" size={20} />{/if}
+          </button>
+        </div>
       {:else}
         {@const selected = entry.key === app.subscription.selected}
         <button
@@ -201,9 +230,13 @@
     position: sticky;
     top: 0;
     z-index: 1;
-    color: var(--primary);
+    display: flex;
+    align-items: center;
     background: var(--pane-bg, var(--surface-container-low));
-    padding: 16px 12px 8px;
+    padding: 8px 0 0 12px;
+  }
+  .section .label-large {
+    color: var(--primary);
   }
   .server {
     display: flex;

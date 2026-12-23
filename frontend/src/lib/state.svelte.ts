@@ -4,7 +4,7 @@ import { call, CallError, onEvent, system } from "./bridge";
 import { t, type StringKey } from "./i18n";
 import type { Theme } from "./theme";
 import type {
-  Account, Exclusions, LanAddress, Meta, PingsView, RemoteConfig, RoutingView, SettingsImport,
+  Account, ChainView, Exclusions, LanAddress, Meta, PingsView, RemoteConfig, RoutingView, SettingsImport,
   SettingsView, SubscriptionSlice, Traffic, UpdateView, VpnView, WhitelistView,
 } from "./types";
 
@@ -37,9 +37,10 @@ export const app = $state({
   config: defaultConfig,
   settings: null as SettingsView | null,
   exclusions: { manual: [], recommended: [], useRecommended: true, overrides: [], effective: [], onlySelected: false, selected: [] } as Exclusions,
-  routing: { enabled: true, lanDirect: true, ruDirect: false, direct: [], proxy: [], block: [] } as RoutingView,
+  routing: { enabled: true, lanDirect: true, ruDirect: false, direct: [], proxy: [], block: [], proxyServers: {} } as RoutingView,
+  chain: { enabled: true, listed: false, changed: false, servers: [], chosen: [] } as ChainView,
   whitelist: { status: "unknown", checking: false, lastCheck: null } as WhitelistView,
-  pings: { pinging: false, results: {}, whitelistOnly: false } as PingsView,
+  pings: { pinging: false, sections: [], results: {}, whitelistOnly: false } as PingsView,
   update: { available: null, progress: null, ready: false } as UpdateView,
   lan: [] as LanAddress[] | null,
   meta: { version: "", versionCode: 0, xray: "", os: "" } as Meta,

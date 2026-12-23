@@ -18,6 +18,7 @@ func main() {
 	url := flag.String("url", "https://www.gstatic.com/generate_204", "test URL")
 	kind := flag.String("type", "proxy", "proxy, tcp or icmp")
 	timeout := flag.Duration("timeout", 5*time.Second, "timeout")
+	each := flag.Bool("each", false, "also ping every server of a config separately")
 	flag.Parse()
 	raw, err := os.ReadFile(*file)
 	if err != nil {
@@ -41,6 +42,13 @@ func main() {
 			started := time.Now()
 			ms, err := core.MeasureDelayBy(core.Method(*kind), c, *url, *timeout)
 			results[i] = fmt.Sprintf("%-44s %6d ms  (took %v) %v", remarks.Remarks, ms, time.Since(started).Round(time.Millisecond), errOrEmpty(err))
+			if *each {
+				separately, _ := core.MeasureEach(c, *url, *timeout)
+				results[i] += "\n   "
+				for _, r := range separately {
+					results[i] += fmt.Sprintf(" %s=%d", r.Tag, r.Delay)
+				}
+			}
 		}()
 	}
 	wg.Wait()

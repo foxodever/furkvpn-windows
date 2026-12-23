@@ -56,6 +56,7 @@ var dialerSweeps = []time.Duration{3 * time.Second, 30 * time.Second}
 func closeInstance(inst *core.Instance) error {
 	settings := streamSettingsOf(inst)
 	err := inst.Close()
+	forgetOutbounds(inst)
 	unwatchSilentServers(inst)
 	if len(settings) == 0 {
 		return err

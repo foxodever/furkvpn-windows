@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,7 @@ import (
 
 	"furkvpn/internal/connlog"
 	"furkvpn/internal/core"
+	"furkvpn/internal/guard"
 	"furkvpn/internal/ipc"
 	"furkvpn/internal/keys"
 	"furkvpn/internal/netx"
@@ -79,18 +81,37 @@ type Engine struct {
 	wl              whitelistView
 	pings           map[string]Ping
 	pinging         bool
+	pingingSections map[string]bool    // section headers (by key) whose own ping button is at work
 	pingRun         int                // the current "ping all"; a restart starts a new one
 	pingCancel      context.CancelFunc // stops the current run's queue
 	measuring       map[string]bool    // servers being measured right now (queued ones aren't)
-	pingLimit       chan struct{}      // six at a time, shared by restarted runs
+	pingSlots       *pingSlots         // the queue shared by "ping all", the sections and restarted runs
 	upd             updateView
 	refreshing      bool
 
-	vpnLock    sync.Mutex // start and stop one at a time
-	run        *session   // the running VPN, guarded by vpnLock
-	healthLock sync.Mutex // one auto-select check at a time
-	best       autoBest   // guarded by mu
-	applyTimer *time.Timer
+	vpnLock sync.Mutex // start and stop one at a time
+	run     *session   // the running VPN, guarded by vpnLock
+	// The rest of the VPN's state, guarded by vpnLock: a VPN waiting for its core to start again,
+	// how many times in a row that failed, whether Kill switch has the internet closed, and
+	// whether the start under way is the one made as the service starts.
+	held            *held
+	restartFailures int
+	guarded         bool
+	atStart         bool
+	// «Проксировать сервера» (chain.go). What a look has just settled and restarted the core for,
+	// by "network|server", guarded by vpnLock; the rest by chainMu: how a server is reached on a
+	// network as the last look found (the key of the bypass server it goes through, or "" for by
+	// itself), when no bypass reached it, and the servers white lists change the usual way because
+	// none did (forgotten when white lists end).
+	chainProbed   map[string]bool
+	chainMu       sync.Mutex
+	chainChoices  map[string]string
+	chainFailures map[string]time.Time
+	unchainable   map[string]bool
+	switchLock    sync.Mutex // one change of the server for white lists at a time
+	healthLock    sync.Mutex // one auto-select check at a time
+	best          autoBest   // guarded by mu
+	applyTimer    *time.Timer
 	// The adapter did not come up with IPv6 though Windows seemed to have it (see startLocked).
 	noTunIPv6 atomic.Bool
 
@@ -116,18 +137,22 @@ func New(ctx context.Context, opt Options) *Engine {
 		opt.Log = log.New(os.Stderr, "", log.LstdFlags)
 	}
 	e := &Engine{
-		ctx:            ctx,
-		opt:            opt,
-		log:            opt.Log,
-		connlog:        connlog.New(),
-		pings:          map[string]Ping{},
-		measuring:      map[string]bool{},
-		pingLimit:      make(chan struct{}, 6),
-		dirty:          make(chan struct{}, 1),
-		published:      map[string]string{},
-		dirtySlices:    map[string]bool{},
-		whitelistKick:  make(chan time.Duration, 4),
-		networkChanged: make(chan struct{}, 1),
+		ctx:             ctx,
+		opt:             opt,
+		log:             opt.Log,
+		connlog:         connlog.New(),
+		pings:           map[string]Ping{},
+		measuring:       map[string]bool{},
+		pingingSections: map[string]bool{},
+		pingSlots:       newPingSlots(),
+		chainChoices:    map[string]string{},
+		chainFailures:   map[string]time.Time{},
+		unchainable:     map[string]bool{},
+		dirty:           make(chan struct{}, 1),
+		published:       map[string]string{},
+		dirtySlices:     map[string]bool{},
+		whitelistKick:   make(chan time.Duration, 4),
+		networkChanged:  make(chan struct{}, 1),
 	}
 	_ = os.MkdirAll(opt.DataDir, 0o700)
 	core.InitEnv(filepath.Join(opt.DataDir, "xray"))
@@ -142,10 +167,10 @@ func New(ctx context.Context, opt Options) *Engine {
 		Headers:  e.deviceHeaders,
 		Allowed:  func() []string { return e.cfg().AllowedSubscriptionHosts },
 		Mirrors:  func() []string { return e.cfg().SubscriptionMirrors },
-		OnChange: func() { e.changed("subscription", "settings", "pings") },
+		OnChange: func() { e.changed("subscription", "settings", "pings", "chain") },
 	})
 	e.settings.OnChange(func(old, new settings.Settings) {
-		e.changed("settings", "exclusions", "routing", "subscription")
+		e.changed("settings", "exclusions", "routing", "subscription", "chain")
 		e.settingsChanged(old, new)
 	})
 	e.wl = whitelistView{Status: whitelist.Unknown}
@@ -167,10 +192,10 @@ func (e *Engine) Run() {
 	s := e.settings.Get()
 	if s.AutoConnect && e.subs.Info() != nil {
 		e.log.Print("connecting at start (auto-connect)")
-		go e.Connect()
+		go e.connectAtStart()
 	} else if s.WasConnected && e.subs.Info() != nil && consumeMarker(e.opt.DataDir, reconnectMarker) {
 		e.log.Print("connecting again after the update")
-		go e.Connect()
+		go e.connectAtStart()
 	}
 	<-ctx.Done()
 	e.vpnLock.Lock()
@@ -235,8 +260,13 @@ func (e *Engine) newClient(bypass bool) *http.Client {
 		dialer = netx.BypassDialer(base)
 	}
 	tr := &http.Transport{
-		Proxy:                 nil,
-		DialContext:           dialer.DialContext,
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			// While Kill switch keeps the internet closed, names are looked up by the service itself.
+			d := *dialer
+			d.Resolver = guard.Resolver()
+			return d.DialContext(ctx, network, address)
+		},
 		TLSClientConfig:       testTLS,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          10,
@@ -374,12 +404,14 @@ func (e *Engine) refreshConfig(ctx context.Context) error {
 	e.config = cfg
 	e.configFetchedAt = time.Now()
 	e.mu.Unlock()
-	if !sameStrings(old.Windows.DefaultExcludedApps, cfg.Windows.DefaultExcludedApps) {
+	// The programs without VPN and what is proxied through what are the tunnel's: applySoon
+	// rebuilds it when either is different now.
+	if !sameStrings(old.Windows.DefaultExcludedApps, cfg.Windows.DefaultExcludedApps) || !reflect.DeepEqual(old.Whitelist, cfg.Whitelist) {
 		e.applySoon()
 	}
 	e.updateAvailability()
 	// The subscription's renewal link is on the site, whose domain comes with the config.
-	e.changed("config", "subscription", "exclusions", "pings", "update")
+	e.changed("config", "subscription", "exclusions", "pings", "update", "chain")
 	return nil
 }
 

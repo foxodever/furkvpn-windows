@@ -10,20 +10,23 @@ import (
 
 // The few texts the window's process shows itself (the tray); the rest is in the interface.
 var texts = map[string][2]string{
-	"tray_open":         {"Открыть FurkVPN", "Open FurkVPN"},
-	"tray_connect":      {"Подключиться", "Connect"},
-	"tray_disconnect":   {"Отключиться", "Disconnect"},
-	"tray_quit":         {"Выход", "Quit"},
-	"tray_hint":         {"FurkVPN работает в трее — щёлкните по значку, чтобы открыть", "FurkVPN keeps running in the tray — click its icon to open it"},
-	"status_connected":  {"Подключено", "Connected"},
-	"status_connecting": {"Подключение…", "Connecting…"},
-	"status_stopping":   {"Отключение…", "Disconnecting…"},
-	"status_idle":       {"Не подключено", "Not connected"},
-	"status_offline":    {"Служба не отвечает", "The service is not responding"},
-	"settings_file":     {"Файл настроек FurkVPN", "FurkVPN settings file"},
-	"program":           {"Программа", "Program"},
-	"task_connect":      {"Подключить VPN", "Connect VPN"},
-	"task_disconnect":   {"Отключить VPN", "Disconnect VPN"},
+	"tray_open":           {"Открыть FurkVPN", "Open FurkVPN"},
+	"tray_connect":        {"Подключиться", "Connect"},
+	"tray_disconnect":     {"Отключиться", "Disconnect"},
+	"tray_quit":           {"Выход", "Quit"},
+	"tray_hint":           {"FurkVPN работает в трее — щёлкните по значку, чтобы открыть", "FurkVPN keeps running in the tray — click its icon to open it"},
+	"status_connected":    {"Подключено", "Connected"},
+	"status_connecting":   {"Подключение…", "Connecting…"},
+	"status_reconnecting": {"Переподключение…", "Reconnecting…"},
+	"kill_switch_blocked": {"Kill switch: интернет закрыт, пока VPN переподключается", "Kill switch: the internet is closed while the VPN reconnects"},
+	"status_via":          {"через обход", "through a bypass"},
+	"status_stopping":     {"Отключение…", "Disconnecting…"},
+	"status_idle":         {"Не подключено", "Not connected"},
+	"status_offline":      {"Служба не отвечает", "The service is not responding"},
+	"settings_file":       {"Файл настроек FurkVPN", "FurkVPN settings file"},
+	"program":             {"Программа", "Program"},
+	"task_connect":        {"Подключить VPN", "Connect VPN"},
+	"task_disconnect":     {"Отключить VPN", "Disconnect VPN"},
 }
 
 func (a *App) text(key string) string {

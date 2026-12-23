@@ -12,6 +12,7 @@ import (
 
 	"github.com/xtls/xray-core/transport/internet"
 
+	"furkvpn/internal/guard"
 	"furkvpn/internal/jsonx"
 )
 
@@ -183,7 +184,7 @@ func lookupServer(cfg jsonx.Object, domain string) (net.IP, error) {
 		cancelHalf()
 	}
 	if len(addrs) == 0 {
-		addrs, err = net.DefaultResolver.LookupIP(ctx, "ip", domain)
+		addrs, err = guard.Resolver().LookupIP(ctx, "ip", domain)
 	}
 	var ip net.IP
 	for _, a := range addrs {

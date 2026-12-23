@@ -9,15 +9,13 @@ SHIELD = "M12,1L3,5v6c0,5.55 3.84,10.74 9,12 5.16,-1.26 9,-6.45 9,-12L21,5l-9,-4
 
 def app_svg(size):
     r = size * 0.18
-    if size >= 48:
-        # The wordmark (210x194) takes 62% of the width, centered.
-        scale = size * 0.62 / 210
-        w, h = 210 * scale, 194 * scale
-        body = f'<g transform="translate({(size - w) / 2:.3f},{(size - h) / 2:.3f}) scale({scale:.5f})"><path fill="#ffffff" d="{WORDMARK}"/></g>'
-    else:
-        scale = size * 0.72 / 24
-        off = (size - 24 * scale) / 2
-        body = f'<g transform="translate({off:.3f},{off:.3f}) scale({scale:.5f})"><path fill="#ffffff" d="{SHIELD}"/></g>'
+    # The wordmark (210x194), centered. It takes 62% of the width where there is room; the smaller
+    # the icon, the more of the square it gets, so that the name can still be made out in a title
+    # bar, on the taskbar and in the "allow this app to make changes?" window.
+    part = 0.62 if size >= 48 else 0.76 if size >= 32 else 0.84 if size >= 24 else 0.88
+    scale = size * part / 210
+    w, h = 210 * scale, 194 * scale
+    body = f'<g transform="translate({(size - w) / 2:.3f},{(size - h) / 2:.3f}) scale({scale:.5f})"><path fill="#ffffff" d="{WORDMARK}"/></g>'
     return f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}"><rect width="{size}" height="{size}" rx="{r:.2f}" fill="#1a1c1e"/>{body}</svg>'
 
 def tray_svg(size, color):

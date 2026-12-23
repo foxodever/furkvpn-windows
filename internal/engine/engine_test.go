@@ -22,6 +22,7 @@ import (
 
 	"furkvpn/internal/core"
 	"furkvpn/internal/ipc"
+	"furkvpn/internal/remote"
 	"furkvpn/internal/settings"
 	"furkvpn/internal/version"
 )
@@ -30,6 +31,12 @@ func vlessConfig(remarks, address string) string {
 	return fmt.Sprintf(`{"remarks":%q,"outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":%q,"port":443,"users":[{"id":"6b1e7a3c-0d64-4c7e-9f00-000000000001","encryption":"none"}]}]}},{"tag":"direct","protocol":"freedom"}],
 		"routing":{"rules":[{"type":"field","network":"tcp,udp","outboundTag":"proxy"}]},"dns":{"servers":["1.1.1.1"]}}`, remarks, address)
 }
+
+// subscriptionBody is what the test key's subscription holds; a test may replace it for its own
+// engine (and puts it back).
+var subscriptionBody = twoServers
+
+var twoServers = "[" + vlessConfig("🇳🇱 Нидерланды", "192.0.2.1") + "," + vlessConfig("🇩🇪 Германия", "192.0.2.2") + "]"
 
 // testServer is furkapp.net and the subscription host at once.
 func testServer(t *testing.T) *httptest.Server {
@@ -51,7 +58,7 @@ func testServer(t *testing.T) *httptest.Server {
 			return
 		}
 		w.Header().Set("profile-update-interval", "3")
-		fmt.Fprint(w, "["+vlessConfig("🇳🇱 Нидерланды", "192.0.2.1")+","+vlessConfig("🇩🇪 Германия", "192.0.2.2")+"]")
+		fmt.Fprint(w, subscriptionBody)
 	})
 	s := httptest.NewTLSServer(mux)
 	testTLS = s.Client().Transport.(*http.Transport).TLSClientConfig
@@ -429,6 +436,90 @@ func TestSignInFromAPhone(t *testing.T) {
 	cancel()
 	if _, err := e.WaitTVKey(gone, "ABC123", "secret"); err == nil || !strings.Contains(err.Error(), "tv_failed") {
 		t.Fatalf("the window went away: %v", err)
+	}
+}
+
+// "Войти по почте": a code is sent, a right one gives the account's key, and what the server
+// refuses comes with its own words for the person.
+func TestSignInByEmail(t *testing.T) {
+	var mu sync.Mutex
+	letters := 0
+	server := testServer(t)
+	mux := server.Config.Handler.(*http.ServeMux)
+	mux.HandleFunc("/v1/app/auth/email", func(w http.ResponseWriter, r *http.Request) {
+		var asked map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&asked)
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Header.Get("Content-Type") != "application/json" || asked["email"] != "fox@example.org":
+			w.WriteHeader(400)
+			fmt.Fprint(w, `{"error":400,"code":"BAD_EMAIL","info":"Проверьте адрес почты"}`)
+		case letters >= 1:
+			w.WriteHeader(429)
+			fmt.Fprint(w, `{"error":429,"code":"WAIT","info":"Письмо уже отправлено. Новое можно запросить через минуту"}`)
+		default:
+			letters++
+			fmt.Fprint(w, `{"error":false}`)
+		}
+	})
+	mux.HandleFunc("/v1/app/auth/code", func(w http.ResponseWriter, r *http.Request) {
+		var asked map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&asked)
+		switch {
+		case asked["email"] == "broken@example.org":
+			w.WriteHeader(502)
+			fmt.Fprint(w, `<html>Bad Gateway</html>`)
+		case asked["email"] == "empty@example.org":
+			fmt.Fprint(w, `{"error":false}`)
+		case asked["email"] != "fox@example.org" || asked["code"] != "123456":
+			w.WriteHeader(403)
+			fmt.Fprint(w, `{"error":403,"code":"BAD_CODE","info":"Неверный код"}`)
+		default:
+			fmt.Fprintf(w, `{"error":false,"key":%q}`, "https://"+r.Host+"/abcDEF123456")
+		}
+	})
+	e, _ := newEngine(t, server)
+	old := siteAPIBase
+	siteAPIBase = func(remote.SiteConfig) string { return server.URL }
+	t.Cleanup(func() { siteAPIBase = old })
+	ctx := context.Background()
+	refused := func(err error, code, words string) bool {
+		var ie *ipc.Error
+		return errors.As(err, &ie) && ie.Code == code && ie.Message == words
+	}
+
+	if err := e.SendSignInCode(ctx, " fox@example.org "); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SendSignInCode(ctx, "fox@example.org"); !refused(err, "signin_refused", "Письмо уже отправлено. Новое можно запросить через минуту") {
+		t.Fatalf("a second letter at once: %v", err)
+	}
+	if err := e.SendSignInCode(ctx, "not an address"); !refused(err, "signin_refused", "Проверьте адрес почты") {
+		t.Fatalf("not an address: %v", err)
+	}
+	if _, err := e.SignInWithCode(ctx, "fox@example.org", "000000"); !refused(err, "signin_refused", "Неверный код") {
+		t.Fatalf("a wrong code: %v", err)
+	}
+	if _, err := e.SignInWithCode(ctx, "broken@example.org", "123456"); !refused(err, "signin_server", "") {
+		t.Fatalf("an answer that isn't the API's: %v", err)
+	}
+	if _, err := e.SignInWithCode(ctx, "empty@example.org", "123456"); err == nil || !strings.Contains(err.Error(), "signin_server") {
+		t.Fatalf("no key in the answer: %v", err)
+	}
+	key, err := e.SignInWithCode(ctx, "fox@example.org", " 123456 ")
+	if err != nil || key != server.URL+"/abcDEF123456" {
+		t.Fatalf("%q %v", key, err)
+	}
+	if r, err := e.SubmitKey(key); err != nil || r.Result != "imported" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	waitForAccount(t, e)
+
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := e.SendSignInCode(gone, "fox@example.org"); err == nil || !strings.Contains(err.Error(), "signin_offline") {
+		t.Fatalf("no answer: %v", err)
 	}
 }
 

@@ -47,7 +47,7 @@ func SetConnectionListener(l ConnectionListener) {
 	listener = l
 	listenerMu.Unlock()
 	createMu.Lock()
-	restoreRunningLocked()
+	restoreRunningLocked(nil)
 	createMu.Unlock()
 }
 

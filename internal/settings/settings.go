@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -73,6 +74,10 @@ type Routing struct {
 	Direct    []string `json:"direct"`
 	Proxy     []string `json:"proxy"`
 	Block     []string `json:"block"`
+	// The server an address of Proxy goes through instead of the connected one: the address as it
+	// is stored to the server's key. Kept apart from the lists: it stays with an address that is
+	// edited, goes with one that is removed, and is not exported with the rules.
+	ProxyServers map[string]string `json:"proxyServers,omitempty"`
 }
 
 // Rules is one of the lists.
@@ -133,10 +138,41 @@ type Settings struct {
 	AutoConnect bool `json:"autoConnect"`
 	// Whether the VPN was on when the service stopped, for AutoConnect.
 	WasConnected bool `json:"wasConnected"`
+	// While the VPN that was on can't start its core again, the internet is closed for everything
+	// but the service instead of going around the VPN. With the adapter (TUN) only.
+	KillSwitch bool `json:"killSwitch"`
 	// Stable per-device id sent as x-hwid, so the panel's device limit works when it is enabled.
 	DeviceID string `json:"deviceId,omitempty"`
 	Tun      Tun    `json:"tun"`
+	Chain    Chain  `json:"chain"`
 }
+
+// Chain is Settings → «Проксировать сервера»: a home server the network doesn't let through is
+// reached through a bypass server. Chosen is what the user set the switch to, nil while they
+// haven't touched it (then it stands as the API says). On and Off are their own choices on top of
+// the servers that are on by themselves: ones turned on that aren't, and the other way round.
+type Chain struct {
+	Chosen *bool    `json:"chosen,omitempty"`
+	On     []string `json:"on,omitempty"`
+	Off    []string `json:"off,omitempty"`
+}
+
+// SetServer turns one server of the list on or off; byDefault: whether it is on by itself.
+func (c *Chain) SetServer(key string, enabled, byDefault bool) {
+	without := func(list []string) []string {
+		return slices.DeleteFunc(slices.Clone(list), func(k string) bool { return k == key })
+	}
+	c.On, c.Off = without(c.On), without(c.Off)
+	switch {
+	case enabled && !byDefault:
+		c.On = append(c.On, key)
+	case !enabled && byDefault:
+		c.Off = append(c.Off, key)
+	}
+}
+
+// Reset goes back to the servers that are on by themselves.
+func (c *Chain) Reset() { c.On, c.Off = nil, nil }
 
 // Defaults of a fresh install.
 // Kinds of ping (Settings.PingType).
@@ -252,6 +288,13 @@ func clone(s Settings) Settings {
 	s.Routing.Direct = slices.Clone(s.Routing.Direct)
 	s.Routing.Proxy = slices.Clone(s.Routing.Proxy)
 	s.Routing.Block = slices.Clone(s.Routing.Block)
+	s.Routing.ProxyServers = maps.Clone(s.Routing.ProxyServers)
+	if s.Chain.Chosen != nil {
+		chosen := *s.Chain.Chosen
+		s.Chain.Chosen = &chosen
+	}
+	s.Chain.On = slices.Clone(s.Chain.On)
+	s.Chain.Off = slices.Clone(s.Chain.Off)
 	return s
 }
 
@@ -263,6 +306,17 @@ func clean(s Settings) Settings {
 	s.Routing.Direct = sortedSet(s.Routing.Direct)
 	s.Routing.Proxy = sortedSet(s.Routing.Proxy)
 	s.Routing.Block = sortedSet(s.Routing.Block)
+	// A server chosen for an address lives as long as the address is in «Через VPN».
+	for entry, key := range s.Routing.ProxyServers {
+		if key == "" || !slices.Contains(s.Routing.Proxy, entry) {
+			delete(s.Routing.ProxyServers, entry)
+		}
+	}
+	if len(s.Routing.ProxyServers) == 0 {
+		s.Routing.ProxyServers = nil
+	}
+	s.Chain.On = sortedSet(s.Chain.On)
+	s.Chain.Off = sortedSet(s.Chain.Off)
 	if s.Share.HTTPPort < MinPort || s.Share.HTTPPort > MaxPort {
 		s.Share.HTTPPort = DefaultHTTPPort
 	}
@@ -316,6 +370,10 @@ func (r *Routing) RemoveRule(action routing.Action, entry string) {
 // ReplaceRule replaces one entry with what it was edited into, in the same list (moving it out
 // of the others).
 func (r *Routing) ReplaceRule(action routing.Action, old string, entries []string) {
+	// The address keeps the server chosen for it.
+	if key := r.ProxyServers[old]; key != "" && action == routing.Proxy && len(entries) == 1 {
+		r.SetProxyServer(entries[0], key)
+	}
 	for _, a := range routing.Actions {
 		if a == action {
 			r.set(a, append(without(r.Rules(a), []string{old}), entries...))
@@ -325,6 +383,19 @@ func (r *Routing) ReplaceRule(action routing.Action, old string, entries []strin
 	}
 }
 
+// SetProxyServer chooses the server an address of «Через VPN» goes through; "" is the connected
+// one, as before.
+func (r *Routing) SetProxyServer(entry, serverKey string) {
+	if serverKey == "" {
+		delete(r.ProxyServers, entry)
+		return
+	}
+	if r.ProxyServers == nil {
+		r.ProxyServers = map[string]string{}
+	}
+	r.ProxyServers[entry] = serverKey
+}
+
 // ClearRules empties one list.
 func (r *Routing) ClearRules(action routing.Action) { r.set(action, []string{}) }
 
@@ -332,7 +403,10 @@ func (r *Routing) ClearRules(action routing.Action) { r.set(action, []string{}) 
 // added to the user's lists (moving out of the other lists, like adding them by hand).
 func (r *Routing) Import(from Routing, replace bool) {
 	if replace {
+		// The file has no servers of the addresses: the ones that stay keep theirs.
+		servers := r.ProxyServers
 		*r = from
+		r.ProxyServers = servers
 		return
 	}
 	for _, a := range routing.Actions {

@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"furkvpn/internal/guard"
 	"furkvpn/internal/netx"
 	"furkvpn/internal/settings"
 	"furkvpn/internal/whitelist"
@@ -142,6 +143,9 @@ func (e *Engine) checkWhitelist(ctx context.Context) {
 	e.changed("whitelist", "pings")
 	e.log.Printf("white lists: %s (network %q: %s)", status, network, probeSummary(blocked, allowed))
 	e.autoSwitch(old, status)
+	if old != status && (status == whitelist.Whitelist || status == whitelist.AllOK) {
+		e.whitelistChanged()
+	}
 }
 
 func probeSummary(lists ...[]probeView) string {
@@ -188,8 +192,13 @@ func (e *Engine) probeClient() *http.Client {
 		dialer := netx.BypassDialer(net.Dialer{Timeout: 4 * time.Second})
 		e.probes = &http.Client{
 			Transport: &http.Transport{
-				Proxy:                 nil,
-				DialContext:           dialer.DialContext,
+				Proxy: nil,
+				DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+					// See newClient: with the internet closed, the service looks names up itself.
+					d := *dialer
+					d.Resolver = guard.Resolver()
+					return d.DialContext(ctx, network, address)
+				},
 				DisableKeepAlives:     true,
 				TLSHandshakeTimeout:   4 * time.Second,
 				ResponseHeaderTimeout: 4 * time.Second,
@@ -235,6 +244,13 @@ func probeError(err error) string {
 // autoSwitch moves to the LTE auto server when white lists turn on, and back when they are off,
 // unless the user has turned the switching off and only watches the white lists.
 func (e *Engine) autoSwitch(old, new whitelist.Status) {
+	e.switchLock.Lock()
+	defer e.switchLock.Unlock()
+	if new == whitelist.AllOK {
+		e.chainMu.Lock()
+		clear(e.unchainable)
+		e.chainMu.Unlock()
+	}
 	info := e.subs.Info()
 	if info == nil {
 		return
@@ -247,7 +263,9 @@ func (e *Engine) autoSwitch(old, new whitelist.Status) {
 	if current == nil {
 		return
 	}
-	target := whitelist.Target(old, new, *current, info.Selectable(), e.cfg().Whitelist, s.WhitelistAutoSwitched)
+	// The server goes through a bypass while white lists are on (if it can at all): it stays.
+	chained := new == whitelist.Whitelist && e.chained(*current, info, s)
+	target := whitelist.Target(old, new, *current, info.Selectable(), e.cfg().Whitelist, s.WhitelistAutoSwitched, chained)
 	if new == whitelist.AllOK && old != whitelist.AllOK && target != nil {
 		_, _ = e.settings.Update(func(s *settings.Settings) { s.WhitelistAutoSwitched = "" })
 	}

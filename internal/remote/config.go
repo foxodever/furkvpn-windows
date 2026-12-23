@@ -66,28 +66,48 @@ type WhitelistConfig struct {
 	BypassServer  []string `json:"bypassServer"`
 	// While white lists are on, the ping button checks only servers with one of these words.
 	PingServers []string `json:"pingServers"`
+	// Settings → «Проксировать сервера» for those who haven't set the switch themselves: on unless
+	// the API says "chainHome": false, which turns it off for them without an update.
+	ChainHome *bool `json:"chainHome,omitempty"`
+	// The servers that are proxied unless the user chose their own, by name (see whitelist.Named:
+	// "Франция" is the main French server and not "Франция #2"; "Франция*" is all of them). Without
+	// the list (nil; an empty one means none), the main server of each country.
+	ChainServers *[]string `json:"chainServers,omitempty"`
+	// The servers they are proxied through, by name, in the order they are tried. Without the list,
+	// the auto-selects for white lists, the European one first (whitelist.ChainVias).
+	ChainVia *[]string `json:"chainVia,omitempty"`
 }
 
-// TelegramProxy is a proxy Telegram adds from its link (https://t.me/proxy, /socks, /webproxy or
-// tg://).
+// ChainOn is «Проксировать сервера» as the API has it for those who haven't chosen themselves.
+func (c WhitelistConfig) ChainOn() bool { return c.ChainHome == nil || *c.ChainHome }
+
+// TelegramProxy is a proxy for Telegram: a link Telegram adds it from (https://t.me/proxy, /socks,
+// /webproxy or tg://), or any other link, say a page that lists the proxies, which opens in the
+// browser.
 type TelegramProxy struct {
 	Title string `json:"title"`
 	URL   string `json:"url"`
 	Flag  string `json:"flag,omitempty"`
+	// Telegram itself opens the link and offers to add the proxy. Worked out here, not sent by the API.
+	Telegram bool `json:"telegram"`
 }
 
-var telegramLinkPrefixes = []string{"https://t.me/", "https://telegram.me/", "tg://"}
+var (
+	telegramLinkPrefixes = []string{"https://t.me/", "https://telegram.me/", "tg://"}
+	linkPrefixes         = []string{"https://", "http://"}
+)
 
-func (p TelegramProxy) valid() bool {
-	if strings.TrimSpace(p.Title) == "" {
-		return false
-	}
-	for _, prefix := range telegramLinkPrefixes {
-		if len(p.URL) >= len(prefix) && strings.EqualFold(p.URL[:len(prefix)], prefix) {
+func hasPrefixFold(s string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix) {
 			return true
 		}
 	}
 	return false
+}
+
+func (p TelegramProxy) valid() bool {
+	return strings.TrimSpace(p.Title) != "" && (hasPrefixFold(p.URL, telegramLinkPrefixes) || hasPrefixFold(p.URL, linkPrefixes))
 }
 
 // SiteConfig holds host names without "https://".
@@ -215,6 +235,7 @@ func Sanitize(c Config) Config {
 	proxies := []TelegramProxy{}
 	for _, p := range c.TelegramProxies {
 		p.URL = strings.TrimSpace(p.URL)
+		p.Telegram = hasPrefixFold(p.URL, telegramLinkPrefixes)
 		if p.valid() {
 			proxies = append(proxies, p)
 		}

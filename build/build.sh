@@ -3,7 +3,8 @@
 #   build/build.sh            → dist/FurkVPN-Setup-<version>.exe
 # Version: VERSION and VERSIONCODE in the repository root (VERSIONCODE grows with every release).
 # Needs Go, Node.js, go-winres (go install github.com/tc-hib/go-winres@latest), makensis (nsis),
-# osslsigncode, curl.
+# osslsigncode, curl. Where the publisher's certificate is set up (build/sign.sh; it needs Java), both
+# programs, the installer and the uninstaller are signed; elsewhere the build comes out unsigned.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PATH:/usr/local/go/bin:$HOME/go/bin"
@@ -27,6 +28,15 @@ LDFLAGS="-s -w -buildid= -X furkvpn/internal/version.Name=$VERSION -X furkvpn/in
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags desktop,production -ldflags "$LDFLAGS -H windowsgui" -o "$DIST/FurkVPN.exe" ./cmd/furkvpn
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o "$DIST/FurkVPNService.exe" ./cmd/furkvpn-service
 
+SIGN=
+if build/sign.sh --configured; then
+  SIGN="$PWD/build/sign.sh"
+  echo "== signature"
+  "$SIGN" "$DIST/FurkVPN.exe" "$DIST/FurkVPNService.exe"
+else
+  echo "== NOT SIGNED: no certificate settings here (build/sign.sh). Not for release."
+fi
+
 echo "== wintun"
 if [ ! -f "$CACHE/wintun-0.14.1.zip" ]; then
   curl -fsSL -o "$CACHE/wintun-0.14.1.zip" https://www.wintun.net/builds/wintun-0.14.1.zip
@@ -45,6 +55,6 @@ cp "$CACHE/MicrosoftEdgeWebview2Setup.exe" "$DIST/"
 cp build/THIRD_PARTY.txt "$DIST/"
 
 echo "== installer"
-(cd installer && makensis -V2 -DVERSION="$VERSION" -DVERSIONCODE="$CODE" -DDIST=../dist -DOUT="../dist/FurkVPN-Setup-$VERSION.exe" furkvpn.nsi)
+(cd installer && makensis -V2 -DVERSION="$VERSION" -DVERSIONCODE="$CODE" -DDIST=../dist -DOUT="../dist/FurkVPN-Setup-$VERSION.exe" ${SIGN:+-DSIGN="$SIGN"} furkvpn.nsi)
 sha256sum "$DIST/FurkVPN-Setup-$VERSION.exe"
 ls -la "$DIST"

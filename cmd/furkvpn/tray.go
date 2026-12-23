@@ -246,7 +246,8 @@ func trayWndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uint
 func (t *tray) data(flags uint32) *notifyIconData {
 	d := &notifyIconData{hWnd: t.hwnd, uID: 1, uFlags: flags, uCallbackMessage: wmTray}
 	d.cbSize = uint32(unsafe.Sizeof(*d))
-	status, server, online := t.app.trayState()
+	vpn, server, online := t.app.trayState()
+	status := vpn.Status
 	icon := "off"
 	text := t.app.text("status_idle")
 	switch {
@@ -257,6 +258,13 @@ func (t *tray) data(flags uint32) *notifyIconData {
 		if server != "" {
 			text += " · " + server
 		}
+		if vpn.Via != "" {
+			text += " · " + t.app.text("status_via")
+		}
+	case status == "connecting" && vpn.Blocked:
+		icon, text = "busy", t.app.text("kill_switch_blocked")
+	case status == "connecting" && vpn.Retries > 0:
+		icon, text = "busy", t.app.text("status_reconnecting")
 	case status == "connecting":
 		icon, text = "busy", t.app.text("status_connecting")
 	case status == "stopping":
@@ -310,7 +318,8 @@ func (t *tray) close() {
 }
 
 func (t *tray) menu() {
-	status, _, online := t.app.trayState()
+	vpn, _, online := t.app.trayState()
+	status := vpn.Status
 	m, _, _ := procCreatePopupMenu.Call()
 	if m == 0 {
 		return

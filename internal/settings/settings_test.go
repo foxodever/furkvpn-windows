@@ -3,6 +3,7 @@ package settings
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"furkvpn/internal/routing"
@@ -114,5 +115,101 @@ func TestTokens(t *testing.T) {
 	}
 	if p := NewSharePassword(); len(p) != 14 || p == NewSharePassword() {
 		t.Fatal(p)
+	}
+}
+
+// A server chosen for an address of «Через VPN» stays with the address while it is edited and
+// goes when the address leaves the list.
+func TestServerOfAnAddressLivesWithTheAddress(t *testing.T) {
+	st := Open(filepath.Join(t.TempDir(), "settings.json"))
+	update := func(change func(r *Routing)) Routing {
+		s, err := st.Update(func(s *Settings) { change(&s.Routing) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Routing
+	}
+	r := update(func(r *Routing) {
+		r.AddRules(routing.Proxy, []string{"domain:a.com", "domain:b.com", "8.8.8.8"})
+		r.SetProxyServer("domain:a.com", "us#1")
+		r.SetProxyServer("8.8.8.8", "de#1")
+		r.SetProxyServer("domain:gone.com", "us#1") // not in the list
+	})
+	if !reflect.DeepEqual(r.ProxyServers, map[string]string{"domain:a.com": "us#1", "8.8.8.8": "de#1"}) {
+		t.Fatalf("%v", r.ProxyServers)
+	}
+	// Edited: the server follows.
+	r = update(func(r *Routing) { r.ReplaceRule(routing.Proxy, "domain:a.com", []string{"domain:aa.com"}) })
+	if !reflect.DeepEqual(r.ProxyServers, map[string]string{"domain:aa.com": "us#1", "8.8.8.8": "de#1"}) {
+		t.Fatalf("%v", r.ProxyServers)
+	}
+	// Moved to another list, removed, back to the connected server: gone.
+	r = update(func(r *Routing) { r.AddRules(routing.Direct, []string{"domain:aa.com"}) })
+	r = update(func(r *Routing) { r.AddRules(routing.Proxy, []string{"domain:aa.com"}) })
+	if !reflect.DeepEqual(r.ProxyServers, map[string]string{"8.8.8.8": "de#1"}) {
+		t.Fatalf("%v", r.ProxyServers)
+	}
+	r = update(func(r *Routing) { r.SetProxyServer("8.8.8.8", "") })
+	if r.ProxyServers != nil {
+		t.Fatalf("%v", r.ProxyServers)
+	}
+	// Rules from a file bring no servers, and the addresses that stay keep theirs.
+	update(func(r *Routing) { r.SetProxyServer("domain:b.com", "pl#1") })
+	r = update(func(r *Routing) {
+		r.Import(Routing{Enabled: true, Proxy: []string{"domain:b.com", "domain:c.com"}, Direct: []string{}, Block: []string{}}, true)
+	})
+	if !reflect.DeepEqual(r.ProxyServers, map[string]string{"domain:b.com": "pl#1"}) || len(r.Proxy) != 2 {
+		t.Fatalf("%v %v", r.ProxyServers, r.Proxy)
+	}
+	// And it is read back from the file.
+	if again := Open(st.path).Get().Routing.ProxyServers; !reflect.DeepEqual(again, r.ProxyServers) {
+		t.Fatalf("%v", again)
+	}
+}
+
+// «Проксировать сервера»: only what differs from the servers that are on by themselves is kept,
+// and the switch is nobody's choice until it is touched.
+func TestChainKeepsOnlyTheUsersOwnChoices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	st := Open(path)
+	if c := st.Get().Chain; c.Chosen != nil || len(c.On) != 0 || len(c.Off) != 0 {
+		t.Fatalf("a fresh install has a choice: %+v", c)
+	}
+	update := func(change func(c *Chain)) Chain {
+		s, err := st.Update(func(s *Settings) { change(&s.Chain) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Chain
+	}
+	c := update(func(c *Chain) {
+		c.SetServer("fr#1", false, true) // on by itself, turned off
+		c.SetServer("fr2#1", true, false)
+		c.SetServer("se#1", true, true) // as it is by itself: nothing to keep
+		c.SetServer("ru#1", false, false)
+	})
+	if !slices.Equal(c.On, []string{"fr2#1"}) || !slices.Equal(c.Off, []string{"fr#1"}) {
+		t.Errorf("on %v, off %v", c.On, c.Off)
+	}
+	// Back to what it is by itself: the choice is gone.
+	c = update(func(c *Chain) {
+		c.SetServer("fr#1", true, true)
+		c.SetServer("fr2#1", false, false)
+	})
+	if len(c.On) != 0 || len(c.Off) != 0 {
+		t.Errorf("on %v, off %v", c.On, c.Off)
+	}
+	off := false
+	update(func(c *Chain) {
+		c.Chosen = &off
+		c.SetServer("ru#1", true, false)
+	})
+	// Stored: the next start of the service reads the same.
+	again := Open(path).Get().Chain
+	if again.Chosen == nil || *again.Chosen || !slices.Equal(again.On, []string{"ru#1"}) {
+		t.Errorf("after a restart: %+v", again)
+	}
+	if c = update(func(c *Chain) { c.Reset() }); len(c.On) != 0 || len(c.Off) != 0 || c.Chosen == nil {
+		t.Errorf("after the reset: %+v", c)
 	}
 }

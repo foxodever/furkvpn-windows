@@ -1,11 +1,13 @@
 <script lang="ts">
   // Simple routing: two ready-made switches and three lists (directly, through VPN, blocked) of
-  // sites or IP addresses, applied on top of the server's routing. Long lists are folded.
+  // sites or IP addresses, applied on top of the server's routing. Long lists are folded. An
+  // address of "through VPN" goes through the connected server or through one chosen for it.
   import TopBar from "../components/TopBar.svelte";
   import Switch from "../components/Switch.svelte";
   import Icon from "../components/Icon.svelte";
   import Dialog from "../components/Dialog.svelte";
   import TransferMenu from "../components/TransferMenu.svelte";
+  import FlagAvatar from "../components/FlagAvatar.svelte";
   import { app, act, setSetting } from "../lib/state.svelte";
   import { call } from "../lib/bridge";
   import { t, type StringKey } from "../lib/i18n";
@@ -27,6 +29,22 @@
   let adding = $state<RouteAction | null>(null);
   let editing = $state<{ action: RouteAction; rule: RuleView } | null>(null);
   let clearing = $state<RouteAction | null>(null);
+  // The address of "through VPN" whose server is being chosen.
+  let choosingServerFor = $state<RuleView | null>(null);
+
+  const servers = $derived(app.subscription.info?.servers ?? []);
+  const serversByKey = $derived(new Map(servers.filter((s) => s.kind !== "separator").map((s) => [s.key, s])));
+  /** What an address goes through, in words; own: a server chosen for it, not the connected one. */
+  function serverOf(entry: string): { label: string; own: boolean } {
+    const key = app.routing.proxyServers[entry];
+    if (!key) return { label: t("routing_server_current"), own: false };
+    const server = serversByKey.get(key);
+    return { label: server ? [server.flag, server.title].filter(Boolean).join(" ") : t("routing_server_missing"), own: true };
+  }
+  function chooseServer(server: string) {
+    if (choosingServerFor) act("setRuleServer", { entry: choosingServerFor.entry, server });
+    choosingServerFor = null;
+  }
 
   // Add / edit dialog.
   let text = $state("");
@@ -165,6 +183,21 @@
                   <span class="body-large ellipsis">{rule.display}</span>
                   {#if label}<span class="badge kind">{t(label)}</span>{/if}
                 </span>
+                {#if g.action === "proxy" && servers.length > 0}
+                  {@const choice = serverOf(rule.entry)}
+                  <button
+                    class="server label-large interactive"
+                    class:own={choice.own}
+                    title={t("routing_server_title")}
+                    disabled={!r.enabled}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      choosingServerFor = rule;
+                    }}
+                  >
+                    <span class="ellipsis">{choice.label}</span><Icon name="keyboard_arrow_down" size={18} />
+                  </button>
+                {/if}
                 <button
                   class="icon-btn interactive"
                   title={t("routing_remove")}
@@ -252,6 +285,32 @@
   </Dialog>
 {/if}
 
+{#if choosingServerFor}
+  {@const selected = serversByKey.has(r.proxyServers[choosingServerFor.entry] ?? "") ? r.proxyServers[choosingServerFor.entry] : ""}
+  <Dialog sheet title={t("routing_server_title")} onclose={() => (choosingServerFor = null)}>
+    <div class="body-medium muted sheet-hint">{t("routing_server_hint", choosingServerFor.display)}</div>
+    <button class="list-item three interactive pick" onclick={() => chooseServer("")}>
+      <span class="lead primary current"><Icon name="shield" /></span>
+      <span class="grow col">
+        <span class="body-large">{t("routing_server_current")}</span>
+        <span class="body-medium muted">{t("routing_server_current_hint")}</span>
+      </span>
+      {#if !selected}<span class="primary-text"><Icon name="check" /></span>{/if}
+    </button>
+    {#each servers as server (server.key)}
+      {#if server.kind === "separator"}
+        <div class="label-large primary-text section">{server.title}</div>
+      {:else}
+        <button class="list-item interactive pick" onclick={() => chooseServer(server.key)}>
+          <FlagAvatar flag={server.flag} kind={server.kind} size={36} />
+          <span class="body-large grow ellipsis">{server.title}</span>
+          {#if server.key === selected}<span class="primary-text"><Icon name="check" /></span>{/if}
+        </button>
+      {/if}
+    {/each}
+  </Dialog>
+{/if}
+
 {#if clearing}
   {@const action = clearing}
   <Dialog title={t("routing_clear_title", titleOf(action))} onclose={() => (clearing = null)}>
@@ -328,6 +387,40 @@
   }
   .kind {
     margin-left: 8px;
+  }
+  /* "🇺🇸 США ▾" beside an address of "through VPN". */
+  .server {
+    display: flex;
+    align-items: center;
+    flex: none;
+    max-width: 180px;
+    min-height: 32px;
+    margin-left: 8px;
+    padding: 0 6px 0 12px;
+    border-radius: 16px;
+    background: var(--surface-container-highest);
+    color: var(--on-surface-variant);
+  }
+  .server.own > .ellipsis {
+    color: var(--primary);
+  }
+  .server:disabled {
+    cursor: default;
+  }
+  .sheet-hint {
+    padding: 0 24px 8px;
+  }
+  .pick {
+    width: 100%;
+    padding: 8px 24px;
+  }
+  .current {
+    width: 36px;
+    display: flex;
+    justify-content: center;
+  }
+  .section {
+    padding: 16px 24px 4px;
   }
   .bottom {
     height: 8px;

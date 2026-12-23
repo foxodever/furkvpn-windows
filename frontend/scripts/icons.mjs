@@ -14,7 +14,7 @@ const names = [
   "history", "minimize", "delete", "edit", "upload_file", "download", "hub", "error", "deployed_code",
   "keyboard", "dns", "remove", "drag_indicator", "open_in_new", "palette", "restart_alt", "lan",
   "tune", "vpn_lock", "straighten", "looks_6", "travel_explore", "connected_tv", "policy", "description",
-  "qr_code_2", "cloud_off",
+  "qr_code_2", "cloud_off", "route",
 ];
 const base = "node_modules/@material-symbols/svg-400/rounded/";
 // Drawn elsewhere (the Android app's icon), kept as it is.
